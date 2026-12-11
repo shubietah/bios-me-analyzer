@@ -30,6 +30,7 @@ def text_report(an):
     L = []
     L.append("=" * 64)
     L.append("Shubietah(TM) BIOS-ME Toolkit  -  Analysis report")
+    L.append(COPYRIGHT.replace("©", "(c)").replace("™", "(TM)"))
     L.append("=" * 64)
     L.append("File        : %s" % an.path)
     L.append("Size        : %s (%d bytes)" % (human(an.size), an.size))
@@ -102,7 +103,7 @@ def html_report(an):
 <div class=sub style="margin-top:12px">Kind: %s<br>SHA-256 <span class=mono>%s</span></div>
 <h2>Health tests</h2><table><tr><th>Status</th><th>Test</th><th>Detail</th></tr>%s</table>
 %s%s%s
-<div class=foot>Generated %s by Shubietah&trade; BIOS-ME Toolkit. For firmware you own or are authorised to service.</div>
+<div class=foot>Generated %s by Shubietah&trade; BIOS-ME Toolkit. &copy; 2026 Mohammad Shubietah, MIT license. For firmware you own or are authorised to service.</div>
 </div></body></html>""" % (
         _CSS, _b(an.path), human(an.size), an.status, an.status, pills,
         _b(an.image_kind), _b(an.sha256), rows, regions, me, pw,

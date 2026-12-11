@@ -144,7 +144,9 @@ def cmd_gui(a):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="biostool", description="%s v%s" % (APP_NAME, __version__))
+    p = argparse.ArgumentParser(prog="biostool", description="%s v%s" % (APP_NAME, __version__),
+                                epilog=COPYRIGHT, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--version", action="version", version="%s v%s\n%s" % (APP_NAME, __version__, COPYRIGHT))
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("analyze", help="full analysis of a dump")

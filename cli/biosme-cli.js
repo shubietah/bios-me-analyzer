@@ -49,7 +49,8 @@ function expand(inputs) {
   for (const p of inputs) walk(p);
   return files;
 }
-const HELP = `Shubietah BIOS-ME Toolkit — CLI (same engine as www.shubietah.com/biosme.html)
+const HELP = `Shubietah BIOS-ME Toolkit — CLI (same engine as www.shubietah.com/biosme)
+© 2026 Mohammad Shubietah. MIT license.
 
   node tools/biosme-cli.js <file-or-dir> [more…] [--build b.html] [--json|--report]
                            [--out dir] [--summary] [--quiet]
@@ -67,6 +68,7 @@ const HELP = `Shubietah BIOS-ME Toolkit — CLI (same engine as www.shubietah.co
   const files = expand(o.inputs);
   if (o.out) fs.mkdirSync(o.out, { recursive: true });
   const log = (m) => { if (!o.quiet) process.stderr.write(m + '\n'); };
+  log('Shubietah BIOS-ME Toolkit CLI — © 2026 Mohammad Shubietah, MIT license');
 
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const page = await (await browser.newContext()).newPage();

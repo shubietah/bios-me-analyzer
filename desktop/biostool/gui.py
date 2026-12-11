@@ -131,7 +131,7 @@ class App:
         self.tools_txt = scrolledtext.ScrolledText(self.tab_tools, font=("Consolas", 9), wrap="word")
         self.tools_txt.pack(fill="both", expand=True, padx=4, pady=4)
 
-        self.status = ttk.Label(self.root, text="Shubietah™ BIOS-ME Toolkit — for firmware you own or are authorised to service.",
+        self.status = ttk.Label(self.root, text="%s  %s" % (COPYRIGHT, "For firmware you own or are authorised to service."),
                                 relief="sunken", anchor="w")
         self.status.pack(fill="x", side="bottom")
 

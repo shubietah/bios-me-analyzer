@@ -1,6 +1,6 @@
 {
   "name": "bios-me-analyzer",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "private": true,
   "description": "Command-line runner for the Shubietah BIOS-ME analyzer (same engine as the web page).",
   "license": "MIT",

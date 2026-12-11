@@ -349,6 +349,7 @@ body.hx-mark00 .hx-hex .hx-b.hx-f{color:#b58a4b}
 <div id="views"></div>
 
 <small class="disc">For firmware you own or are authorised to service. Repairs are written to a new downloaded file; your original is never changed.</small>
+<small class="disc" id="copyright" style="display:block;margin-top:6px">&copy; 2026 Mohammad Shubietah. Shubietah&trade; BIOS-ME Toolkit, MIT license. <a href="https://www.shubietah.com" target="_blank" rel="noopener">www.shubietah.com</a></small>
 </div>
 
 <script src="ec_chips_db.js?v=2.0.0"></script>
@@ -968,7 +969,7 @@ function diagnose(A){const bad=A.tests.filter(t=>(t.status==="FAIL"||t.status===
   else if(items.length){verdict="No firmware damage found";action="Only notes below; nothing needs fixing.";}
   else{verdict="All checks passed";action="Nothing to repair.";}
   return{verdict,action,items};}
-function reportText(A){const dg=diagnose(A);const L=[];L.push("Shubietah BIOS-ME Toolkit report","File: "+A.name,"Size: "+A.size+" bytes","Kind: "+A.kind,"SHA-256: "+A.sha256,"Overall: "+overall(A),"Verdict: "+dg.verdict,"Next step: "+dg.action,"");
+function reportText(A){const dg=diagnose(A);const L=[];L.push("Shubietah BIOS-ME Toolkit report","© 2026 Mohammad Shubietah, MIT license","File: "+A.name,"Size: "+A.size+" bytes","Kind: "+A.kind,"SHA-256: "+A.sha256,"Overall: "+overall(A),"Verdict: "+dg.verdict,"Next step: "+dg.action,"");
   for(const t of A.tests){L.push("["+t.status+"] "+t.name+": "+t.detail);const ex=explain(t);if(ex.txt&&t.status!=="PASS"&&t.status!=="INFO")L.push("        "+ex.txt);}
   const fw=findFirmware(A);if(fw){L.push("","Firmware lookup ("+fw.fam+", SKU "+(fw.sku?fw.sku.label:"unknown")+"):");
     fw.exact.forEach(f=>L.push("  EXACT   "+f.name.replace(/_(RGN|EXTR[-YN]*)$/,"_PRD_$1")+".bin"));fw.nearest.forEach(f=>L.push("  NEAREST "+f.name.replace(/_(RGN|EXTR[-YN]*)$/,"_PRD_$1")+".bin"));
@@ -1950,9 +1951,9 @@ function helpAR(){return "<div lang=ar dir=rtl style='text-align:right'>"
   +"<p class=lead>احرق فقط برنامج لوحة تملكها أو مخوَّل بإصلاحها.</p>"
   +"</div>";}
 // Rendered as a normal tab (registered with BP.tab after the add-ons load).
-function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"</div>";}
+function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class='lead' style='margin-top:16px'>&copy; 2026 Mohammad Shubietah. Shubietah&trade; BIOS-ME Toolkit, free under the MIT license. <a href='https://www.shubietah.com' target='_blank' rel='noopener'>www.shubietah.com</a></p></div>";}
 </script>
-<script src="tool_versions.js?v=2.0.3"></script>
+<script src="tool_versions.js?v=2.0.4"></script>
 <script src="biosme-plus/bp-core.js?v=2.0.2"></script>
 <script src="biosme-plus/bp-bench.js?v=2.0.2b"></script>
 <script src="biosme-plus/me_links.js?v=2.0.2"></script>

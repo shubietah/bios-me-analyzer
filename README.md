@@ -5,7 +5,7 @@ It checks SPI flash dumps, reads ME versions and SKU, and flags blank or
 damaged regions. It also runs in the browser at
 [www.shubietah.com/biosme](https://www.shubietah.com/biosme).
 
-Version **2.0.3** · MIT license · no account, no upload, no internet needed to analyze.
+Version **2.0.4** · MIT license · no account, no upload, no internet needed to analyze.
 
 > **Use it only on firmware and machines you own or are authorised to service.**
 > Every repair writes a **new** file; your original dump is never changed.
@@ -39,8 +39,8 @@ Ready-made packages are in [`dist/`](dist/):
 
 | Package | What is inside |
 |---|---|
-| `BIOS-ME-Analyzer-2.0.3-Windows.zip` | Python toolkit + GUI, `run_gui.bat`, `build_windows.bat` (makes `BIOS-ME-Toolkit.exe` and `biostool.exe`), offline web page |
-| `BIOS-ME-Analyzer-2.0.3-Linux-x86_64.zip` | Same toolkit + a ready-built CLI binary `dist/biostool` (x86_64), `run_gui.sh`, `build_linux.sh` |
+| `BIOS-ME-Analyzer-2.0.4-Windows.zip` | Python toolkit + GUI, `run_gui.bat`, `build_windows.bat` (makes `BIOS-ME-Toolkit.exe` and `biostool.exe`), offline web page |
+| `BIOS-ME-Analyzer-2.0.4-Linux-x86_64.zip` | Same toolkit + a ready-built CLI binary `dist/biostool` (x86_64), `run_gui.sh`, `build_linux.sh` |
 | `web/biosme_web.html` | The full analyzer as one offline HTML file. Double-click to open it in any browser. |
 
 Checksums are in `dist/SHA256SUMS.txt`.
@@ -56,7 +56,7 @@ Checksums are in `dist/SHA256SUMS.txt`.
 
 ```
 sudo apt install python3 python3-tk     # python3-tk only for the GUI
-unzip BIOS-ME-Analyzer-2.0.3-Linux-x86_64.zip && cd BiosMeToolkit
+unzip BIOS-ME-Analyzer-2.0.4-Linux-x86_64.zip && cd BiosMeToolkit
 ./dist/biostool analyze dump.bin        # ready-built CLI
 ./run_gui.sh                            # GUI (needs python3-tk)
 ```

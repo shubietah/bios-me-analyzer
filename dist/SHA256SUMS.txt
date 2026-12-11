@@ -1,2 +1,2 @@
-600c3cd98f3bcb502fd6faa8a6a06b3ce6b8a579a8a5cb35b91b5ddb0d04d8ea  BIOS-ME-Analyzer-2.0.3-Linux-x86_64.zip
-aac7b26ca3af0f6bc00fef4c909090896f3df8ba42ab2a60282a27e75f8cbf96  BIOS-ME-Analyzer-2.0.3-Windows.zip
+880ed6c99ef84d1aeafb5fadbb22af99b189176637268c94c9e78f049198545c  BIOS-ME-Analyzer-2.0.3-Linux-x86_64.zip
+29d6077ef3c658ef7d33a10348d4e85bbea36650d7dd6a5ac50670e88144ee97  BIOS-ME-Analyzer-2.0.3-Windows.zip

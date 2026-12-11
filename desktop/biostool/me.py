@@ -1,0 +1,338 @@
+"""Intel (CS)ME / TXE / SPS region parser: $FPT, $CPD, $MN2 manifests, MFS state."""
+import binascii
+import re
+import struct
+from .util import u8, u16, u32, fill_ratio, sha256
+
+PART_DESC = {
+    "FTPR": "Fault Tolerant Partition (main RO code, bring-up)",
+    "NFTP": "Non-Fault Tolerant Partition (main code)",
+    "MFS": "ME File System (configuration + runtime data)",
+    "MFSB": "MFS backup",
+    "FITC": "FIT configuration (OEM settings from Flash Image Tool)",
+    "EFFS": "Embedded flash file system (data)",
+    "FLOG": "Flash log",
+    "UTOK": "Unlock token",
+    "UEP": "Update Engine Partition",
+    "DLMP": "IDLM partition",
+    "PSVN": "Security version number",
+    "IVBP": "Initial vector boot partition",
+    "RBEP": "ROM Boot Extensions",
+    "PMCP": "PMC firmware",
+    "PCHC": "PCH configuration",
+    "PHYP": "USB-C PHY firmware",
+    "ISHC": "Integrated Sensor Hub code",
+    "IUNP": "Imaging unit",
+    "WCOD": "Wireless (CNVi) code",
+    "LOCL": "Localization (AMT)",
+    "GLUT": "Gamma LUT / Graphics lookup",
+    "OPR1": "SPS Operational image 1",
+    "OPR2": "SPS Operational image 2",
+    "SCA1": "Scratch area",
+    "INFO": "Info",
+    "IOMP": "IOM firmware",
+    "NPHY": "PHY", "TBTP": "Thunderbolt", "SPHY": "SPHY", "DPHY": "DPHY",
+}
+
+CODE_PARTS = {"FTPR", "NFTP", "RBEP", "PMCP", "PCHC", "PHYP", "ISHC", "IUNP", "WCOD",
+              "LOCL", "OPR1", "OPR2", "IOMP", "NPHY", "TBTP", "SPHY", "DPHY", "DLMP", "UEP"}
+DATA_PARTS = {"MFS", "MFSB", "FITC", "EFFS", "FLOG", "SCA1", "PSVN", "UTOK", "IVBP", "INFO", "GLUT"}
+
+
+class FptEntry:
+    def __init__(self, name, owner, offset, length, flags, raw_off):
+        self.name = name
+        self.owner = owner
+        self.offset = offset
+        self.length = length
+        self.flags = flags
+        self.raw_off = raw_off
+
+    @property
+    def valid(self):
+        return ((self.flags >> 24) & 0xFF) != 0xFF and self.offset not in (0, 0xFFFFFFFF) \
+            and self.length not in (0, 0xFFFFFFFF)
+
+    @property
+    def kind(self):
+        if self.name in CODE_PARTS:
+            return "code"
+        if self.name in DATA_PARTS:
+            return "data"
+        return "code" if (self.flags & 0x7F) == 0 else "data"
+
+    @property
+    def desc(self):
+        return PART_DESC.get(self.name, "")
+
+
+class MeRegion:
+    def __init__(self, data, base_in_image=0):
+        self.data = data
+        self.base = base_in_image
+        self.errors = []
+        self.warnings = []
+        self.layout = None
+        self.fpt_off = None
+        self.entries = []
+        self.version = None
+        self.version_str = "unknown"
+        self.family = "unknown"
+        self.build_date = None
+        self.checksum_ok = None
+        self.checksum_info = ""
+        self.cpd = {}
+        self.fw_end = 0
+        self.rom_bypass = False
+        self.fpt_ent_base = 0
+        self.fpt_broken = False
+        self._parse()
+
+    # ------------------------------------------------------------------
+    def _parse(self):
+        d = self.data
+        if len(d) < 0x100:
+            self.errors.append("ME region too small")
+            return
+        if fill_ratio(d) < 0.001 or bytes(d).count(0) == len(d):
+            self.errors.append("ME region is blank (all FF/00) - ME firmware missing")
+            return
+        if d[0:4] == b"$FPT":
+            self.fpt_off = 0
+        elif d[0x10:0x14] == b"$FPT":
+            self.fpt_off = 0x10
+            self.rom_bypass = fill_ratio(d[:0x10]) > 0
+        elif u32(d, 0) == 0x000055AA or u32(d, 0) == 0x00AA55AA:
+            self.layout = "BPDT/IFWI"
+            self.warnings.append("BPDT/IFWI layout (TXE / Atom / Apollo Lake class). Limited parsing - use ME Analyzer for full detail.")
+            self._find_manifest(d)
+            return
+        else:
+            idx = bytes(d[:0x2000]).find(b"$FPT")
+            if idx >= 0:
+                self.fpt_off = idx
+                self.warnings.append("$FPT found at unusual offset 0x%X" % idx)
+            else:
+                self.errors.append("$FPT partition table not found - ME region corrupted or not Intel ME")
+                self._find_manifest(d)
+                return
+        self.layout = "FPT"
+        self._parse_fpt()
+        ftpr = self.entry("FTPR")
+        if ftpr and ftpr.offset + ftpr.length <= len(d):
+            self._find_manifest(d[ftpr.offset:ftpr.offset + ftpr.length], ftpr.offset)
+            self._parse_cpd(ftpr)
+        else:
+            self._find_manifest(d)
+        self._classify()
+        self._sanity()
+
+    def _parse_fpt(self):
+        d, o = self.data, self.fpt_off
+        self.fpt_num = u32(d, o + 4)
+        self.fpt_hver = u8(d, o + 8)
+        self.fpt_ever = u8(d, o + 9)
+        self.fpt_hlen = u8(d, o + 10) or 0x20
+        self.fpt_broken = False
+        if self.fpt_num > 64 or self.fpt_num == 0:
+            self.errors.append("FPT header is damaged (claims %d partitions) - the ME partition table can't be read" % self.fpt_num)
+            self.fpt_broken = True
+            self.fpt_num = 0
+            return
+        # Entries follow the 0x20-byte $FPT header. ME 2-11 store HeaderLength=0x30 because it
+        # also counts the 0x10-byte ROM-bypass vector in front of $FPT, so o+hlen is wrong there.
+        def plausible(b):
+            ok = 0
+            for i in range(self.fpt_num):
+                e = b + i * 0x20
+                if e + 0x20 > len(d):
+                    break
+                n = bytes(d[e:e + 4]).rstrip(b"\x00")
+                if re.match(rb"^[A-Z0-9$][A-Z0-9$_]{1,3}$", n):
+                    ok += 1
+            return ok
+        cands = []
+        for b in (o + 0x20, o + self.fpt_hlen, o + 0x30, o + 0x10):
+            if b > o and b < len(d) and b not in cands:
+                cands.append(b)
+        ent_base, best = cands[0], -1
+        for b in cands:
+            sc = plausible(b)
+            if sc > best:
+                best, ent_base = sc, b
+        if best < (self.fpt_num + 1) // 2:
+            self.errors.append("FPT partition entries are unreadable (only %d of %d names look valid) - ME partition table damaged" % (max(best, 0), self.fpt_num))
+            self.fpt_broken = True
+        self.fpt_ent_base = ent_base
+        for i in range(self.fpt_num):
+            e = ent_base + i * 0x20
+            if e + 0x20 > len(d):
+                self.errors.append("FPT entries run past end of region")
+                break
+            name = bytes(d[e:e + 4]).rstrip(b"\x00").decode("ascii", "replace")
+            owner = bytes(d[e + 4:e + 8]).rstrip(b"\x00\xff").decode("ascii", "replace")
+            off = u32(d, e + 8)
+            ln = u32(d, e + 12)
+            flags = u32(d, e + 0x1C)
+            self.entries.append(FptEntry(name, owner, off, ln, flags, e))
+        self.checksum_ok, self.checksum_info = self.verify_fpt_checksum()
+
+    def _ck_ranges(self):
+        o = self.fpt_off
+        r = []
+        if o >= 0x10:
+            r.append((o - 0x10, o + 0x20))   # ROM bypass + header, as me_cleaner sums it
+        r.append((o, o + 0x20))
+        if self.fpt_hlen not in (0x20, 0x30):
+            r.append((o, o + self.fpt_hlen))
+        return r
+
+    def verify_fpt_checksum(self):
+        d, o = self.data, self.fpt_off
+        if self.fpt_hver == 0x21:
+            crc_off = o + 0x10
+            stored = u32(d, crc_off)
+            blob = bytearray(d[o:self.fpt_ent_base + self.fpt_num * 0x20])
+            struct.pack_into("<I", blob, 0x10, 0)
+            calc = binascii.crc32(bytes(blob)) & 0xFFFFFFFF
+            return stored == calc, "FPT 2.1 CRC32 stored=0x%08X calc=0x%08X" % (stored, calc)
+        stored = d[o + 0x0B]
+        ranges = self._ck_ranges()
+        for a, b in ranges:
+            if sum(d[a:b]) & 0xFF == 0:
+                self.ck_range = (a, b)
+                return True, "FPT 8-bit sum OK (stored=0x%02X, over %d bytes)" % (stored, b - a)
+        self.ck_range = ranges[0]
+        a, b = ranges[0]
+        return False, "FPT 8-bit sum stored=0x%02X calc=0x%02X" % (stored, (stored - sum(d[a:b])) & 0xFF)
+
+    def fix_fpt_checksum(self, buf, region_base):
+        """Recompute checksum in buf (full image bytearray). Returns description."""
+        o = region_base + self.fpt_off
+        if self.fpt_hver == 0x21:
+            struct.pack_into("<I", buf, o + 0x10, 0)
+            blob = bytes(buf[o:region_base + self.fpt_ent_base + self.fpt_num * 0x20])
+            crc = binascii.crc32(blob) & 0xFFFFFFFF
+            struct.pack_into("<I", buf, o + 0x10, crc)
+            return "FPT CRC32 set to 0x%08X" % crc
+        a, b = getattr(self, "ck_range", None) or (self.fpt_off, self.fpt_off + 0x20)
+        buf[o + 0x0B] = 0
+        s = sum(buf[region_base + a:region_base + b]) & 0xFF
+        buf[o + 0x0B] = (0x100 - s) & 0xFF
+        return "FPT checksum set to 0x%02X (over %d header bytes)" % (buf[o + 0x0B], b - a)
+
+    def _find_manifest(self, blob, base=0):
+        b = bytes(blob)
+        pos = 0
+        while True:
+            i = b.find(b"$MN2", pos)
+            if i < 0 or i + 16 > len(b):
+                return
+            major, minor, hotfix, build = struct.unpack_from("<HHHH", b, i + 8)
+            if 1 <= major <= 30 and minor < 100 and build < 20000:
+                self.version = (major, minor, hotfix, build)
+                self.version_str = "%d.%d.%d.%d" % self.version
+                hdr = i - 0x1C
+                if hdr >= 0:
+                    dt = u32(b, hdr + 0x14)
+                    s = "%08X" % dt
+                    if s[:2] in ("20", "19") and 1 <= int(s[4:6] or 0) <= 12:
+                        self.build_date = "%s-%s-%s" % (s[:4], s[4:6], s[6:8])
+                self.manifest_off = base + i
+                return
+            pos = i + 4
+
+    def _parse_cpd(self, ftpr):
+        d = self.data
+        o = ftpr.offset
+        if bytes(d[o:o + 4]) != b"$CPD":
+            return
+        n = u32(d, o + 4)
+        hlen = u8(d, o + 10) or 0x10
+        for i in range(min(n, 128)):
+            e = o + hlen + i * 0x18
+            nm = bytes(d[e:e + 12]).rstrip(b"\x00").decode("ascii", "replace")
+            off = u32(d, e + 12) & 0x1FFFFFF
+            ln = u32(d, e + 16)
+            self.cpd[nm] = (off, ln)
+
+    def _classify(self):
+        names = {e.name for e in self.entries}
+        if self.version:
+            mj = self.version[0]
+            if "OPR1" in names or "OPR2" in names:
+                self.family = "SPS (server)"
+            elif self.cpd or mj >= 11:
+                self.family = "CSME %d" % mj if mj >= 11 else "CSTXE %d" % mj
+            else:
+                self.family = "ME %d" % mj
+            if mj <= 4 and not self.cpd and "FTPR" not in names:
+                self.family = "TXE/ME %d" % mj
+
+    def _sanity(self):
+        size = len(self.data)
+        for e in self.entries:
+            if not e.valid:
+                continue
+            end = e.offset + e.length
+            if end > self.fw_end:
+                self.fw_end = end
+            if end > size:
+                self.errors.append("Partition %s (0x%X+0x%X) exceeds ME region size 0x%X - ME truncated or region too small"
+                                   % (e.name, e.offset, e.length, size))
+            elif fill_ratio(self.data[e.offset:end]) == 0 and e.name in ("FTPR", "NFTP"):
+                self.errors.append("Code partition %s is blank" % e.name)
+        if not self.fpt_broken and not self.entry("FTPR") and self.layout == "FPT" and not self.entry("OPR1"):
+            self.errors.append("FTPR (main code partition) missing from FPT")
+        if self.checksum_ok is False:
+            self.errors.append("FPT header checksum mismatch (%s)" % self.checksum_info)
+        if not self.version:
+            self.warnings.append("ME firmware version manifest ($MN2) not found")
+
+    # ------------------------------------------------------------------
+    def entry(self, name):
+        for e in self.entries:
+            if e.name == name and e.valid:
+                return e
+        return None
+
+    def partition_bytes(self, name):
+        e = self.entry(name)
+        if not e:
+            return None
+        return self.data[e.offset:e.offset + e.length]
+
+    def mfs_state(self):
+        """Heuristic MFS/data state. Authoritative state: ME Analyzer (-mfs)."""
+        e = self.entry("MFS")
+        if not e:
+            return "MFS partition not present", None
+        blob = self.data[e.offset:e.offset + e.length]
+        fr = fill_ratio(blob)
+        if fr < 0.005:
+            st = "Empty (factory blank) - ME will initialise on first boot"
+        elif fr < 0.25:
+            st = "Lightly used - likely Configured (clean)"
+        else:
+            st = "Heavily used - likely Initialized (dumped from a running machine, may need cleaning before use on another board)"
+        return st, fr
+
+    def partition_hashes(self):
+        out = {}
+        for e in self.entries:
+            if e.valid and e.offset + e.length <= len(self.data):
+                out[e.name] = sha256(self.data[e.offset:e.offset + e.length])
+        return out
+
+    def summary(self):
+        return {
+            "layout": self.layout,
+            "family": self.family,
+            "version": self.version_str,
+            "build_date": self.build_date,
+            "fpt_offset": self.fpt_off,
+            "rom_bypass": self.rom_bypass,
+            "checksum_ok": self.checksum_ok,
+            "partitions": [(e.name, e.offset, e.length, e.kind, e.valid) for e in self.entries],
+            "fw_end": self.fw_end,
+        }

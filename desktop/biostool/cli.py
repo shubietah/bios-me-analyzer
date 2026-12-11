@@ -1,0 +1,202 @@
+"""Command-line interface for BIOS-ME Toolkit."""
+import argparse
+import os
+import sys
+
+from . import APP_NAME, __version__, COPYRIGHT
+from .analyzer import Analysis
+from . import report as reportmod
+from . import compare as comparemod
+from . import repair as repairmod
+from . import external as externalmod
+from . import me_rebuild as rebuildmod
+from . import unlock as unlockmod
+
+
+def _read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _save(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+    print("  -> wrote %s (%d bytes)" % (path, len(data)))
+
+
+def cmd_analyze(a):
+    data = _read(a.image)
+    an = Analysis(a.image, data)
+    if a.html:
+        _save(a.html, reportmod.html_report(an).encode("utf-8"))
+    if a.json:
+        import json
+        obj = {"path": an.path, "size": an.size, "sha256": an.sha256,
+               "kind": an.image_kind, "status": an.status,
+               "tests": [{"name": t.name, "status": t.status, "detail": t.detail} for t in an.tests],
+               "me": an.me.summary() if an.me else None,
+               "passwords": [f.row() for f in an.passwords]}
+        _save(a.json, json.dumps(obj, indent=2, default=str).encode())
+    print(reportmod.text_report(an))
+    dec = unlockmod.try_decode_passwords(an.data, an.passwords)
+    if dec:
+        print("\nDECODED PASSWORD ATTEMPTS")
+        print("-" * 64)
+        for f, pw in dec:
+            print("  [%s %s]  ->  %s" % (f.vendor, f.where, pw))
+    return 0 if an.status != "FAIL" else 2
+
+
+def cmd_rebuild(a):
+    an = Analysis(a.image, _read(a.image))
+    print(rebuildmod.text_plan(an))
+    return 0
+
+
+def cmd_batch(a):
+    import glob
+    exts = ("*.bin", "*.rom", "*.fd", "*.cap", "*.scap")
+    files = []
+    for e in exts:
+        files += glob.glob(os.path.join(a.folder, "**", e), recursive=True)
+    if not files:
+        print("No firmware files found in", a.folder)
+        return 1
+    print("%-40s %-6s %-12s %-16s %s" % ("file", "status", "family", "version", "vendor"))
+    print("-" * 90)
+    worst = 0
+    for p in sorted(files):
+        try:
+            an = Analysis(p, _read(p))
+            name = os.path.basename(p)[:40]
+            fam = (an.me.family if an.me else "-")[:12]
+            ver = (an.me.version_str if an.me else "-")[:16]
+            ven = an.bios.vendor if an.bios else "-"
+            print("%-40s %-6s %-12s %-16s %s" % (name, an.status, fam, ver, ven))
+            worst = max(worst, {"PASS": 0, "WARN": 1, "FAIL": 2}[an.status])
+        except Exception as e:
+            print("%-40s ERROR  %s" % (os.path.basename(p)[:40], e))
+    return worst
+
+
+def cmd_test(a):
+    data = _read(a.image)
+    an = Analysis(a.image, data)
+    print("%s  ->  %s" % (a.image, an.status))
+    for t in an.tests:
+        if t.status in ("WARN", "FAIL") or a.verbose:
+            print("  [%-4s] %s: %s" % (t.status, t.name, t.detail))
+    return {"PASS": 0, "WARN": 1, "FAIL": 2}[an.status]
+
+
+def cmd_compare(a):
+    res = comparemod.compare(a.image_a, _read(a.image_a), a.image_b, _read(a.image_b))
+    print(reportmod.compare_text(res))
+    return 0
+
+
+def cmd_repair(a):
+    data = _read(a.image)
+    an = Analysis(a.image, data)
+    ops = {
+        "me-checksum": repairmod.fix_me_checksum,
+        "unlock-descriptor": repairmod.unlock_descriptor,
+        "disable-me": repairmod.disable_me,
+        "clean-me": repairmod.clean_me_data,
+        "me-cleaner": repairmod.me_cleaner_full,
+        "clear-password": repairmod.clear_passwords,
+    }
+    if a.op == "transplant":
+        if not a.donor or not a.region:
+            print("transplant needs --donor and --region")
+            return 2
+        r = repairmod.transplant_region(an, a.region, _read(a.donor))
+    else:
+        r = ops[a.op](an)
+    for line in r.log:
+        print("  " + line)
+    if r.changed:
+        out = a.out or (os.path.splitext(a.image)[0] + ".repaired.bin")
+        _save(out, r.data)
+        print("Repair written. VERIFY before flashing. Keep your original dump as backup.")
+    else:
+        print("No change made.")
+    return 0
+
+
+def cmd_tools(a):
+    found = externalmod.find_tools()
+    if not found:
+        print("No external tools found. Put them in a 'tools' folder next to the program:")
+        for label, names in externalmod.KNOWN.items():
+            print("  %-12s  (%s)" % (label, ", ".join(names)))
+        return 1
+    print("Detected external tools:")
+    for label, path in found.items():
+        print("  %-12s  %s" % (label, path))
+    return 0
+
+
+def cmd_gui(a):
+    from . import gui
+    gui.main()
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="biostool", description="%s v%s" % (APP_NAME, __version__))
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("analyze", help="full analysis of a dump")
+    s.add_argument("image")
+    s.add_argument("--html", help="write HTML report")
+    s.add_argument("--json", help="write JSON report")
+    s.set_defaults(func=cmd_analyze)
+
+    s = sub.add_parser("test", help="quick health test, exit code = worst status")
+    s.add_argument("image")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.set_defaults(func=cmd_test)
+
+    s = sub.add_parser("compare", help="compare two dumps with analysis")
+    s.add_argument("image_a")
+    s.add_argument("image_b")
+    s.set_defaults(func=cmd_compare)
+
+    s = sub.add_parser("repair", help="apply a repair operation (writes a copy)")
+    s.add_argument("image")
+    s.add_argument("op", choices=["me-checksum", "unlock-descriptor", "disable-me",
+                                  "clean-me", "me-cleaner", "clear-password", "transplant"])
+    s.add_argument("--out")
+    s.add_argument("--donor", help="donor image for transplant")
+    s.add_argument("--region", help="region to transplant (ME/BIOS/GbE/...)")
+    s.set_defaults(func=cmd_repair)
+
+    s = sub.add_parser("rebuild", help="show where to download the matching ME file + rebuild steps")
+    s.add_argument("image")
+    s.set_defaults(func=cmd_rebuild)
+
+    s = sub.add_parser("batch", help="scan a folder of dumps, one line each")
+    s.add_argument("folder")
+    s.set_defaults(func=cmd_batch)
+
+    s = sub.add_parser("tools", help="list detected external tools")
+    s.set_defaults(func=cmd_tools)
+
+    s = sub.add_parser("gui", help="launch the graphical interface")
+    s.set_defaults(func=cmd_gui)
+    return p
+
+
+def main(argv=None):
+    p = build_parser()
+    args = p.parse_args(argv)
+    try:
+        return args.func(args)
+    except FileNotFoundError as e:
+        print("Error: %s" % e)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,5 @@
+# BIOS-ME Toolkit has NO runtime dependencies - pure Python standard library.
+# (tkinter ships with the python.org Windows installer.)
+#
+# Only needed to BUILD the standalone .exe files:
+pyinstaller>=6.0

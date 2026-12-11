@@ -1,0 +1,36 @@
+Shubietah BIOS-ME Toolkit 2.0.2 for Windows - quick setup
+==========================================================
+
+Easiest way (nothing to install)
+1. Unzip this folder anywhere, for example C:\BiosMeToolkit
+   (right-click the zip > Extract All).
+2. Double-click  biosme_web.html  . It opens in Chrome or Edge.
+3. Drop your BIOS / SPI dump (.bin) on the page. Everything runs on your
+   own PC; the file is never uploaded.
+
+That page is the full toolkit (same as www.shubietah.com/biosme.html):
+Analyze, Regions & ME (ME Analyzer + stock ME downloads that fit your
+board), Repair / Unlock, Components & Edit (replace ME, MAC/serial),
+Compare, Hex editor and Help.
+
+Desktop app (optional, needs Python)
+1. Install Python 3.8 or newer from https://www.python.org/downloads/
+   During setup tick "Add python.exe to PATH".
+2. Double-click  run_gui.bat  . The window opens; "Open full toolkit"
+   opens the same page as above.
+3. Command line:  python biostool.py analyze dump.bin
+
+Make a standalone .exe (optional)
+- Double-click  build_windows.bat  (needs Python). It makes
+  dist\BIOS-ME-Toolkit.exe (window) and dist\biostool.exe (command line).
+
+Tips
+- Always keep your original dump. Repairs are saved as a NEW file.
+- Stock ME downloads: ME Analyzer now only lists images that match your
+  board's SKU (Consumer/Corporate), platform (H/LP) and ME region size.
+  The one marked "Best match" is the one to use.
+- If Windows SmartScreen warns about the .bat or .exe, click
+  "More info" > "Run anyway" (the tool is unsigned).
+- Every problem the tool finds now has a "How to fix it - step by step"
+  guide right under it (open it if it is collapsed). Follow the steps in
+  order; repairs always save a NEW file.

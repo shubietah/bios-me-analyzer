@@ -1,0 +1,174 @@
+"""Top-level image analysis: ties IFD + ME + UEFI + GbE + password scan together,
+runs health tests, and produces a structured result used by CLI/GUI/report."""
+from . import ifd as ifdmod
+from . import me as memod
+from . import uefi as uefimod
+from . import unlock as unlockmod
+from .util import sha256, md5, entropy, fill_ratio, human, is_blank
+
+COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
+
+
+class Test:
+    def __init__(self, name, status, detail):
+        self.name = name
+        self.status = status  # PASS / WARN / FAIL / INFO
+        self.detail = detail
+
+
+class Analysis:
+    def __init__(self, path, data):
+        self.path = path
+        self.data = bytes(data)
+        self.size = len(data)
+        self.sha256 = sha256(self.data)
+        self.md5 = md5(self.data)
+        self.entropy = entropy(self.data)
+        self.ifd = None
+        self.me = None
+        self.bios = None
+        self.gbe_mac = None
+        self.passwords = []
+        self.tests = []
+        self.image_kind = "unknown"
+        self._run()
+
+    # ------------------------------------------------------------------
+    def _run(self):
+        d = self.data
+        self.ifd = ifdmod.FlashDescriptor(d)
+        if self.ifd.valid:
+            self.image_kind = "Full SPI image (has flash descriptor)"
+            me_r = self.ifd.region("ME")
+            if me_r:
+                self.me = memod.MeRegion(d[me_r.base:me_r.end], base_in_image=me_r.base)
+            gbe_r = self.ifd.region("GbE")
+            if gbe_r:
+                self.gbe_mac, _ = uefimod.gbe_mac(d[gbe_r.base:gbe_r.base + 0x40])
+            bios_r = self.ifd.region("BIOS")
+            if bios_r:
+                self.bios = uefimod.BiosRegion(d[bios_r.base:bios_r.end], base_in_image=bios_r.base)
+        else:
+            # maybe a bare ME region, or a BIOS-only / UEFI image
+            if d[:4] == b"$FPT" or d[0x10:0x14] == b"$FPT":
+                self.image_kind = "Bare ME/TXE region ($FPT)"
+                self.me = memod.MeRegion(d, base_in_image=0)
+            elif uefimod.EFI_FV_SIG in d[:0x100000]:
+                self.image_kind = "BIOS/UEFI image (no descriptor)"
+                self.bios = uefimod.BiosRegion(d, base_in_image=0)
+            else:
+                self.image_kind = "Unknown / raw binary"
+        vendor = self.bios.vendor if self.bios else "unknown"
+        self.passwords = unlockmod.scan_passwords(
+            d, bios_region=self.bios, me_region=self.me, vendor=vendor)
+        self._tests()
+
+    # ------------------------------------------------------------------
+    def _add(self, name, status, detail):
+        self.tests.append(Test(name, status, detail))
+
+    def _tests(self):
+        # size sanity
+        if self.size in COMMON_SIZES:
+            self._add("Image size", "PASS", "%s (%d bytes) - standard SPI size" % (human(self.size), self.size))
+        else:
+            near = min(COMMON_SIZES, key=lambda x: abs(x - self.size))
+            self._add("Image size", "WARN",
+                      "%s (%d bytes) is not a standard flash size; closest is %s. Partial dump or padded?"
+                      % (human(self.size), self.size, human(near)))
+
+        if is_blank(self.data):
+            self._add("Content", "FAIL", "Image is entirely blank (all 0xFF/0x00) - empty or failed read")
+            return
+        if self.entropy < 1.0:
+            self._add("Content", "WARN", "Very low entropy (%.2f bits/byte) - mostly padding, likely incomplete dump" % self.entropy)
+        else:
+            self._add("Content", "INFO", "Entropy %.2f bits/byte, %.1f%% non-blank"
+                      % (self.entropy, fill_ratio(self.data) * 100))
+
+        # descriptor
+        if self.ifd.valid:
+            locked = self.ifd.is_locked()
+            self._add("Flash descriptor", "PASS",
+                      "Valid IFD v%d, %d region(s): %s" %
+                      (self.ifd.version, len(self.ifd.used_regions()),
+                       ", ".join(r.name for r in self.ifd.used_regions())))
+            self._add("Descriptor lock", "INFO" if locked is None else ("WARN" if locked else "PASS"),
+                      "Descriptor is %s (host CPU %s write ME/Descriptor)" %
+                      (("LOCKED" if locked else "UNLOCKED"),
+                       ("cannot" if locked else "can")) if locked is not None else "unknown")
+            # region overlap / bounds
+            self._check_regions()
+        else:
+            for e in self.ifd.errors:
+                self._add("Flash descriptor", "INFO", e)
+
+        # ME
+        if self.me:
+            if self.me.errors:
+                for e in self.me.errors:
+                    self._add("ME region", "FAIL", e)
+            st = "PASS" if not self.me.errors else "FAIL"
+            self._add("ME firmware", st if not self.me.errors else "WARN",
+                      "%s v%s%s, layout %s" %
+                      (self.me.family, self.me.version_str,
+                       (" (%s)" % self.me.build_date) if self.me.build_date else "",
+                       self.me.layout))
+            if self.me.checksum_ok is True:
+                self._add("ME $FPT checksum", "PASS", self.me.checksum_info)
+            elif self.me.checksum_ok is False:
+                self._add("ME $FPT checksum", "FAIL", self.me.checksum_info + " - repairable")
+            state, _ = self.me.mfs_state()
+            self._add("ME data state", "INFO", state)
+            for w in self.me.warnings:
+                self._add("ME note", "WARN", w)
+
+        # BIOS / vendor
+        if self.bios:
+            self._add("BIOS region", "INFO",
+                      "Vendor: %s | %d FV(s), %d NVRAM store(s), %d variable(s)"
+                      % (self.bios.vendor, len(self.bios.volumes),
+                         len(self.bios.nvram_stores), len(self.bios.variables)))
+
+        # GbE
+        if self.gbe_mac:
+            self._add("GbE MAC", "INFO", self.gbe_mac)
+
+        # passwords
+        hi = [f for f in self.passwords if f.confidence in ("high", "medium")]
+        if hi:
+            self._add("BIOS password", "WARN",
+                      "%d likely password/lock store(s) found: %s"
+                      % (len(hi), "; ".join("%s %s" % (f.vendor, f.where) for f in hi[:4])))
+        elif self.passwords:
+            self._add("BIOS password", "INFO",
+                      "%d possible store(s) (low confidence)" % len(self.passwords))
+        else:
+            self._add("BIOS password", "INFO", "No obvious password store located")
+
+    def _check_regions(self):
+        regs = sorted(self.ifd.used_regions(), key=lambda r: r.base)
+        for i in range(len(regs) - 1):
+            if regs[i].end > regs[i + 1].base:
+                self._add("Region overlap", "FAIL",
+                          "%s ends 0x%X past start of %s 0x%X"
+                          % (regs[i].name, regs[i].end, regs[i + 1].name, regs[i + 1].base))
+        for r in regs:
+            if r.end > self.size:
+                self._add("Region bounds", "FAIL",
+                          "%s limit 0x%X exceeds image size 0x%X - truncated dump"
+                          % (r.name, r.end, self.size))
+
+    # ------------------------------------------------------------------
+    @property
+    def status(self):
+        s = {t.status for t in self.tests}
+        if "FAIL" in s:
+            return "FAIL"
+        if "WARN" in s:
+            return "WARN"
+        return "PASS"
+
+    def counts(self):
+        from collections import Counter
+        return Counter(t.status for t in self.tests)

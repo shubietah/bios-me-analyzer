@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+desktop/build/
+desktop/dist/
+desktop/*.spec
+desktop/samples/*.bin
+node_modules/
+*.bin
+*.BIN
+*.rom
+*.ROM

@@ -1,0 +1,13 @@
+{
+  "name": "bios-me-analyzer",
+  "version": "2.0.3",
+  "private": true,
+  "description": "Command-line runner for the Shubietah BIOS-ME analyzer (same engine as the web page).",
+  "license": "MIT",
+  "bin": { "biosme": "cli/biosme-cli.js" },
+  "scripts": {
+    "build": "python3 web/build_web.py",
+    "selftest": "python3 desktop/selftest.py"
+  },
+  "dependencies": { "playwright": "^1.40.0" }
+}

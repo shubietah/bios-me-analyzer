@@ -145,7 +145,7 @@
     const L = (typeof window !== "undefined" && window.ME_LINKS) || []; if (!L.length) return [];
     const keys = meLinkKeys(meStr); if (!keys.length) return [];
     const norm = (f) => (f || "").replace(/\./g, "").toUpperCase();
-    let hits = L.filter((e) => keys.some((k) => norm(e.f).indexOf(k) === 0));
+    let hits = L.filter((e) => keys.some((k) => (e.f || "").toUpperCase().split(".")[0] === k));
     const rank = (t) => /^RGN/i.test(t) ? 0 : 1; const vkey = (v) => (v || "").split(".").map((n) => (+n || 0).toString().padStart(5, "0")).join(".");
     hits.sort((a, b) => rank(a.t) - rank(b.t) || (a.s || "").localeCompare(b.s || "") || vkey(b.v).localeCompare(vkey(a.v)));
     const seen = new Set(), out = [];
@@ -166,7 +166,7 @@
   // ===================================================================
   const vArr = (s) => (s || "").split(".").map((n) => (+n || 0));
   const vCmp = (a, b) => { for (let i = 0; i < 4; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; };
-  function meGen(m) { const mj = m.version ? m.version[0] : 0; return /TXE/i.test(m.family || "") ? (mj >= 3 ? "CSTXE" : "TXE") : (mj >= 11 ? "CSME" : "ME"); }
+  function meGen(m) { const mj = m.version ? m.version[0] : 0; if (/SPS/i.test(m.family)) return mj>=4?"CSSPS":"SPS"; if (/TXE\/ME/.test(m.family)) return "Unknown"; return /TXE/i.test(m.family || "") ? (mj >= 3 ? "CSTXE" : "TXE") : (mj >= 11 ? "CSME" : "ME"); }
   // Library files on the SAME ME line (same generation + major, and minor for ME/CSME/CSTXE), each checked
   // against this board: SKU (Consumer/Corporate/Slim) and platform (H/LP) must match, and the file's real data
   // must fit the board's ME region. Size + SKU come from window.ME_LINKS_META (read from the files themselves).
@@ -194,16 +194,21 @@
       else if (f.used > ctx.region && !f.exact) { unsure = true; why.push("file is " + (typeof human === "function" ? human(f.used) : f.used + " B") + ", bigger than the " + (typeof human === "function" ? human(ctx.region) : ctx.region + " B") + " region — usable only if the extra is empty padding (Replace checks this)"); }
       else if (f.used > ctx.region) { bad = true; why.push((typeof human === "function" ? human(f.used) : f.used + " B") + " of data, region is " + (typeof human === "function" ? human(ctx.region) : ctx.region + " B")); }
     }
+    if (!f.exact || !ctx.region || !sku || !sku.fw || !sku.plat || f.bytes>ctx.region || e.t!=="RGN") {
+      unsure=true; why.push("verify file, region size and platform independently");
+    }
     return { ok: !bad, sure: !bad && !unsure, why, facts: f };
   };
   BP.meLatest = function (gen, mj, mn, v, ctx) {
     const L = (typeof window !== "undefined" && window.ME_LINKS) || []; if (!L.length) return null;
     if (typeof ctx === "string" || ctx == null) ctx = { sku: ctx ? { token: ctx.slice(0, 3), loose: false } : null, region: null };
-    const norm = (f) => (f || "").replace(/\./g, "").toUpperCase();
-    const majorOnly = (gen === "TXE" || gen === "SPS");
-    const nk = norm(gen + mj + (majorOnly ? "" : "." + mn));
-    let line = L.filter((e) => norm(e.f) === nk || (majorOnly && norm(e.f).indexOf(nk) === 0));
-    if (!line.length) line = L.filter((e) => norm(e.f).indexOf(norm(gen + mj)) === 0); // fall back to the whole major
+    const line = L.filter(e => {
+      const label=/^([A-Z]+)([0-9]+)(?:[.]([0-9]+))?$/.exec(e.f||"");
+      const parts=vArr(e.v);
+      return label && label[1]===gen && +label[2]===mj &&
+        (label[3]==null || +label[3]===mn) && parts.length===4 &&
+        parts.every(Number.isInteger) && parts[0]===mj && parts[1]===mn;
+    });
     if (!line.length) return { none: true };
     const rank = (t) => /^RGN/i.test(t) ? 0 : 1;
     const seen = new Set(), all = [];
@@ -218,7 +223,7 @@
     const good = all.filter((e) => e.chk.ok && e.chk.facts.used != null ? (gseen.has(dupKey(e)) ? false : (gseen.add(dupKey(e)), true)) : e.chk.ok).sort((a, b) => (b.chk.sure - a.chk.sure) || vCmp(vArr(b.v), vArr(a.v)) || rank(a.t) - rank(b.t));
     const wrong = all.filter((e) => !e.chk.ok);
     const best = good.find((e) => e.chk.sure) || null;
-    const ref = best || good[0] || null;
+    const ref = best;
     const c = ref ? vCmp(vArr(ref.v), v) : 0;
     return { newestVer: ref ? ref.v : null, newer: !!ref && c > 0, current: !!ref && c <= 0, best, links: good.slice(0, 8), wrong, lineTotal: all.length, region: ctx.region, sku: ctx.sku };
   };
@@ -266,11 +271,11 @@
       const sz = (n) => (typeof human === "function" ? human(n) : n + " B");
       const fitTxt = (skuTxt ? skuTxt : "this board") + (L.region ? " in a " + sz(L.region) + " ME region" : "");
       const linkRow = (e, star) => { const f = e.chk.facts; const flag = e.chk.sure ? "" : " <span class='badge WARN'>check</span> <span class=sub>" + esc(e.chk.why.join("; ") || "SKU not confirmed") + "</span>";
-        return "<div style='margin:3px 0'>" + (star ? "<span class='badge PASS'>★ Best match</span> " : "") + "<a href='" + esc(e.l) + "' target='_blank' rel='noopener noreferrer'>⬇ " + esc(e.f) + " " + esc(e.s) + " v" + esc(e.v) + " (" + esc(e.t) + ")</a>" + (f.used ? " <span class=sub>" + sz(f.used) + "</span>" : "") + flag + "</div>"; };
-      if (L.newestVer && L.newer) h += "<div style='margin-top:8px' class='warnbox'><b>Update available:</b> the library has a newer stock ME that fits " + esc(fitTxt) + " — <b>v" + esc(L.newestVer) + "</b> (you have v" + esc(r.verStr) + ")." + (L.best ? "" : " It couldn't be fully confirmed (see the note next to it) — check before flashing.") + " Download below.</div>";
-      else if (L.newestVer) h += "<div style='margin-top:8px'><span class='badge PASS'>✓</span> This is the latest stock ME in the library that fits " + esc(fitTxt) + " (newest there is v" + esc(L.newestVer) + ").</div>";
+        return "<div style='margin:3px 0'>" + (star ? "<span class='badge PASS'>Metadata match</span> " : "") + "<a href='" + esc(e.l) + "' target='_blank' rel='noopener noreferrer'>⬇ " + esc(e.f) + " " + esc(e.s) + " v" + esc(e.v) + " (" + esc(e.t) + ")</a>" + (f.used ? " <span class=sub>" + sz(f.used) + "</span>" : "") + flag + "</div>"; };
+      if (L.newestVer && L.newer) h += "<div style='margin-top:8px' class='warnbox'><b>Newer candidate:</b> the library lists a newer candidate for " + esc(fitTxt) + " — <b>v" + esc(L.newestVer) + "</b> (you have v" + esc(r.verStr) + ")." + (L.best ? "" : " It couldn't be fully confirmed (see the note next to it) — check before flashing.") + " Download below.</div>";
+      else if (L.newestVer) h += "<div style='margin-top:8px'><span class='badge PASS'>✓</span> No newer metadata match found for " + esc(fitTxt) + " (newest there is v" + esc(L.newestVer) + ").</div>";
       if (L.links.length) {
-        h += "<div style='margin-top:6px'><b>Stock ME downloads that fit this board</b> <span class=sub>(" + esc(skuTxt ? "SKU " + skuTxt : "SKU not readable — confirm H/LP and COR/CON") + (L.region ? ", fits " + sz(L.region) : "") + "; RGN = clean Intel image)</span>";
+        h += "<div style='margin-top:6px'><b>ME download candidates — verify with OEM before use</b> <span class=sub>(" + esc(skuTxt ? "SKU " + skuTxt : "SKU not readable — confirm H/LP and COR/CON") + (L.region ? ", fits " + sz(L.region) : "") + "; RGN = clean Intel image)</span>";
         h += L.links.map((e) => linkRow(e, L.best && e === L.best)).join("") + "</div>";
       } else {
         h += "<div style='margin-top:8px' class='warnbox'><b>No compatible stock ME in the library.</b> None of the " + L.lineTotal + " " + esc(r.gen + " " + r.mj + "." + r.mn) + " images fits " + esc(fitTxt) + ". Don't flash a different SKU or a bigger image — it won't fit or won't boot. Instead: clean and reuse this board's own ME (Repair / Unlock → Clean ME data), take the ME region from a donor dump of the same model, or rebuild it with Intel FIT set to this region size." + (typeof meFixHtml === "function" ? meFixHtml(A, { latest: L }) : "") + "</div>";
@@ -306,6 +311,9 @@
     if (!(tgt.ifd && tgt.ifd.valid)) { say("<b>Refused:</b> \"" + E(tgt.name) + "\" has no flash descriptor — it is not a full dump with an ME region. Pick a complete BIOS/SPI dump." + (typeof stepsHtml === "function" ? stepsHtml("not-full-dump", true) : "")); return; }
     const reg = ifdRegion(tgt.ifd, "ME");
     if (!reg) { say("<b>Refused:</b> that dump has no ME region in its descriptor." + (typeof stepsHtml === "function" ? stepsHtml("no-me-region", true) : "")); return; }
+    if (reg.end>tgt.data.length || !validMePair(tgt,me)) {
+      say("<b>Blocked.</b> Check target and source versions, branch, SKU and source table integrity. Repair checksum separately or use the OEM rebuild workflow.");return;
+    }
     const srcLen = me.data.length;
     if (srcLen > reg.size) { say("<div class='warnbox'><b>Refused:</b> the ME region file (" + SZ(srcLen) + ") is larger than the target's ME region (" + SZ(reg.size) + "). Wrong board / layout." + (typeof meFixHtml === "function" ? meFixHtml(tgt) : "") + "</div>"); return; }
     const log = [], warn = [];
@@ -325,7 +333,10 @@
     // Write: copy the ME file bytes into the target's ME region (pad the tail with 0xFF if the file is shorter).
     const d = tgt.data.slice();
     for (let i = 0; i < reg.size; i++) d[reg.base + i] = i < srcLen ? me.data[i] : 0xFF;
-    try { const m2 = parseME(d.subarray(reg.base, reg.end)); if (m2 && m2.checksumOk === false) { fixFptChecksum(d, m2, reg.base); log.push("Recomputed the ME $FPT checksum after inserting."); } } catch (e) { }
+    if (!checkedRegion(tgt.data,d,reg.base,reg.end) || parseME(d.subarray(reg.base,reg.end)).checksumOk!==true) {
+      say("Blocked: assembled ME failed recheck.");return;
+    }
+    warn.push("Table checks cannot verify OEM configuration, signatures or rollback policy. Review this candidate before programming.");
     const { runs, html } = changedTable(tgt.data, d);
     let h = "<div class='card'><b>Insert ME → " + E(tgt.name) + "</b>";
     h += "<div class=sub style='margin-top:4px'>ME inserted: <b>" + E((a.family || "ME") + " v" + a.versionStr) + "</b> into the " + SZ(reg.size) + " ME region at " + hx(reg.base) + ".</div>";
@@ -787,6 +798,12 @@
     return { region: null, steps: steps.concat(["The update file (" + human(payload.length) + ") doesn't line up with this board's BIOS region (" + human(T) + "). It may be for another model, compressed, or signed in a way this tool can't unpack."]) };
   }
   function hasIfd(d) { return d.length > 0x20 && (u32(d, 0x10) === 0x0FF0A55A || u32(d, 0) === 0x0FF0A55A); }
+  function checkedRegion(original,out,start,end){
+    if(original.length!==out.length || !Number.isInteger(start) || !Number.isInteger(end) ||
+       start<0 || start>=end || end>out.length)return false;
+    for(let i=0;i<out.length;i++)if((i<start||i>=end)&&original[i]!==out[i])return false;
+    return true;
+  }
   function buildTab(A) {
     const [b, e] = BP.biosRange(A); const lay = BP.region(A, "BIOS") ? "the BIOS region (" + hx(b, 8) + "–" + hx(e - 1, 8) + ", " + human(e - b) + ")" : "the whole file";
     return "<div class='card'><b>Build BIOS .bin from a BIOS update</b><div class=sub>The loaded dump is this board's own read. Pick the maker's BIOS update; the tool puts its BIOS code into " + E(lay) + " and keeps everything that belongs to this board: flash descriptor, ME, LAN/MAC, EC" + (A.ifd && A.ifd.valid ? "" : "") + ", and, if you tick them, the settings store, serial numbers and the Windows key.</div>" +
@@ -795,6 +812,7 @@
       "<div class='card'><b>Supported update files</b><ul><li>AMI Aptio <code class=mono>.cap</code> (Asus, MSI, Gigabyte, many others) and other UEFI capsules: header removed automatically.</li><li>Insyde <code class=mono>.fd</code> and many Insyde <code class=mono>.exe</code> files (Acer, Lenovo IdeaPad, HP consumer, Toshiba): the image inside is found automatically.</li><li>Plain BIOS-region or full-chip <code class=mono>.bin / .rom</code> files (HP SoftPaq, Lenovo <code class=mono>.FL1</code>, many others): lined up by size or by firmware volumes.</li><li>Dell <code class=mono>.exe</code> (Dell PFS): <b>extracted here automatically</b> — just pick the .exe, no external tools.</li><li>Self-extracting installers (HP SoftPaq, Lenovo, ASUS, Acer, MSI, Toshiba, Gigabyte and others): if the BIOS image is stored uncompressed inside, it's found automatically; if it's packed in a CAB / 7-Zip / Inno archive, the tool names the format and tells you how to extract the <code class=mono>.bin / .fd / .FL1</code>.</li></ul></div><div id='bp-safety'></div><pre id='bp-buildlog' hidden></pre>";
   }
   BP.buildPick = async function () {
+    BP._built=null; document.getElementById("bp-buildnext")?.remove();
     const P = CUR; const f = await BP.pick(false); if (!f.length) return; const lg = document.getElementById("bp-buildlog"); lg.hidden = false; const log = [">>> " + f[0].name];
     const bytes = new Uint8Array(f[0].buf);
     // Safety panel for any Windows installer (.exe/.cap). The file is only read, never run.
@@ -808,7 +826,9 @@
     if (u.kind === "fail") { lg.textContent = log.join("\n"); return; }
     const al = alignPayload(P, u.data); log.push(...al.steps.map((s) => "  " + s));
     if (!al.region) { lg.textContent = log.join("\n"); return; }
-    const [base, end] = BP.biosRange(P); const out = P.data.slice(); out.set(al.region, base);
+    const [base, end] = BP.biosRange(P);
+    if(base<0 || end>P.data.length || al.region.length!==end-base){lg.textContent="Invalid BIOS extent.";return;}
+    const out = P.data.slice(); out.set(al.region, base);
     // checks on the new region
     const fvs = fvList(out, base, end); const badFv = fvs.filter((fv) => fvCkOk(out, fv) === false).length;
     log.push("  New BIOS code: " + fvs.length + " firmware volume(s)" + (badFv ? ", " + badFv + " with a bad header checksum (check the file)" : ", headers OK") + ".");
@@ -821,9 +841,17 @@
     }
     if (document.getElementById("bp-bid").checked) { const plan = identityPlan(P, out).filter((p) => p.safe); for (const p of plan) { out.set(P.data.subarray(p.f.off, p.f.off + p.f.len), p.f.off); } log.push("  Restored " + plan.length + " identity field(s) at the same places." + (plan.length ? " (" + plan.slice(0, 6).map((p) => p.f.field + "=" + p.f.text).join(", ") + ")" : "")); }
     if (document.getElementById("bp-bkey").checked) { const src = BP.findMSDM(P.data).find((m) => m.key); if (src) { const dm = BP.findMSDM(out); const at = dm.length ? dm[0].off : (out.subarray(src.off, src.off + 0x55).every((x) => x === 0xFF) ? src.off : -1); if (at >= 0) { out.set(P.data.subarray(src.off, src.off + 0x55), at); log.push("  Windows key restored."); } else log.push("  Windows key: no free place in the new BIOS; it was not restored."); } }
-    log.push("  Descriptor, ME, GbE and other regions are this board's own (unchanged).");
+    const finalVolumes=fvList(out,base,end);
+    if(al.region.length!==end-base || !checkedRegion(P.data,out,base,end) ||
+       !finalVolumes.length || finalVolumes.some(v=>v.hlen%2 || v.start+v.hlen>v.end || fvCkOk(out,v)!==true) ||
+       (end===out.length && (fillRatio(out,end-16,end)===0 || fillRatio(out,end-16,end,0)===0))){
+      log.push("Export blocked: check BIOS boundaries, final volume headers and reset area.");
+      lg.textContent=log.join("\n");return;
+    }
+    log.push("Verified "+finalVolumes.length+" final volume header(s). "+(base===0&&end===out.length?
+      "Whole-image rebuild. Region preservation cannot be inferred.":"Bytes outside BIOS unchanged."));
     log.push("  " + await BP.save(out, BP.base(P) + ".clean-bios.bin"));
-    log.push("Next: load the new file here and check it (first tab), then write it and read the chip back to compare.");
+    log.push("Candidate only. Verify board revision, identity and OEM signing requirements independently.");
     lg.textContent = log.join("\n"); BP._built = out;
     lg.insertAdjacentHTML("afterend", "<div id='bp-buildnext'><button onclick='BP.loadBytes(BP._built, BP.base(CUR)+\".clean-bios.bin\")'>Load the new file to check it</button></div>");
   };

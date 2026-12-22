@@ -1014,17 +1014,37 @@ function scanBios(d,base){const b={base,vendor:"unknown",detail:"",volumes:0,sto
       if(sum)b.warnings.push("FV at "+hx(base+off)+" header checksum mismatch");
       if(len>=0x1000&&len%0x1000===0){off+=len;continue;}}}off+=0x1000;}
   // VSS
-  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=i+8<=slice.length?u32(slice,i+4):0;if(size>=0x10&&size<=slice.length-i){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}else b.warnings.push(fmt+" store at "+hx(base+i)+" has invalid/truncated size");}}
+  // The signature alone also turns up in driver code and data: a store has a variable (StartId 0x55AA)
+  // right behind its 16-byte header, or erased bytes in an unused store. Some firmware (seen on HP/Insyde)
+  // never writes the store size (0xFFFFFFFF); that store runs to the end of its last variable.
+  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=i+8<=slice.length?u32(slice,i+4):0;const body=i+0x10;
+    const hasVar=body+2<=slice.length&&u16(slice,body)===0x55AA,blank=body+2<=slice.length&&slice[body]===0xFF&&slice[body+1]===0xFF;
+    if(size===0xFFFFFFFF){if(hasVar){const end=parseVSS(slice,i,slice.length-i,fmt,base,b);b.stores.push([fmt,base+i,end-i]);}
+      else if(!blank&&body<slice.length)b.warnings.push(fmt+" store at "+hx(base+i)+" has no size and no variables");}
+    else if(size>=0x10&&size<=slice.length-i){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}
+    else if(hasVar)b.warnings.push(fmt+" store at "+hx(base+i)+" has invalid/truncated size "+hx(size));}}
   for(const i of findAll(slice,strPat("NVAR"))){const size=u32(slice,i+4)&0xFFFFFF;if(size>0&&size<0x10000){const nameOff=i+9;let nend=nameOff;while(nend<slice.length&&nend<nameOff+64&&slice[nend]!==0)nend++;b.variables.push({name:ascii(slice,nameOff,nend-nameOff),guid:"AMI-NVAR",offset:base+i,size,dataOff:0,dataLen:0});}if(!b.stores.find(s=>s[0]==="NVAR"))b.stores.push(["NVAR",base+i,size]);}
   for(const i of findAll(slice,strPat("EVSA")))b.stores.push(["EVSA",base+(i>=4?i-4:i),0]);
   for(const sig of ["$SVS","Fsys"]){for(const i of findAll(slice,strPat(sig)))b.stores.push(["Apple:"+sig,base+i,0]);}
   return b;}
+// VSS variable headers all start AA 55, State, Reserved, Attributes. Standard 0x20 bytes (NameSize +8,
+// DataSize +0xC, GUID +0x10); Apple 0x24 (Attributes bit 31, adds DataCrc32); authenticated 0x3C (NameSize
+// +0x24, DataSize +0x28, GUID +0x2C) when the auth/append attributes are set or the standard sizes read 0 or
+// were never written; Intel 0x1C (State 0xFC/0xF8 in VSS stores: TotalSize +8, GUID +0xC, NUL-ended name).
+// Variables follow each other directly (VSS2 may align to 4). Parsing stops at the first non-variable.
 function parseVSS(d,storeOff,size,fmt,base,b){let off=storeOff+0x10;const end=Math.min(storeOff+size,d.length);let g=0;
-  while(off+0x20<end&&g<20000){g++;if(d[off]!==0xAA){if(d[off]===0xFF)break;off++;continue;}if(u16(d,off)!==0x55AA){off++;continue;}
-    const state=d[off+2];const namelen=u32(d,off+8),datalen=u32(d,off+12);if(namelen>1024||namelen===0||datalen>size){off++;continue;}
-    if(namelen%2||off+0x20+namelen+datalen>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}const gd=guid(d,off+16);const nameOff=off+0x20;let name="";for(let k=0;k<namelen-2;k+=2){const c=d[nameOff+k];if(c===0)break;name+=String.fromCharCode(c);}
-    const dataOff=nameOff+namelen;b.variables.push({name,guid:gd,offset:base+off,size:0x20+namelen+datalen,dataOff:base+dataOff,dataLen:datalen,state});
-    off=(dataOff+datalen+3)&~3;}}
+  const varAt=o=>o+0x1C<=end&&u16(d,o)===0x55AA;
+  while(varAt(off)&&g<20000){g++;const state=d[off+2],attr=u32(d,off+4)>>>0;let hdr,namelen,datalen,gd;
+    if(fmt==="VSS"&&(state===0xFC||state===0xF8)){const total=u32(d,off+8);if(total<0x1C||off+total>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}
+      gd=guid(d,off+0x0C);hdr=0x1C;let ne=off+0x1C;while(ne+1<off+total&&u16(d,ne)!==0)ne+=2;namelen=Math.min(ne+2,off+total)-(off+0x1C);datalen=total-0x1C-namelen;}
+    else{namelen=u32(d,off+8);datalen=u32(d,off+12);const unw=namelen===0xFFFFFFFF&&datalen===0xFFFFFFFF;
+      if((attr&0x70)||namelen===0||datalen===0||unw){if(off+0x3C>end)break;hdr=0x3C;namelen=u32(d,off+0x24);datalen=u32(d,off+0x28);gd=guid(d,off+0x2C);}
+      else if(attr&0x80000000){hdr=0x24;gd=guid(d,off+0x10);}else{hdr=0x20;gd=guid(d,off+0x10);}
+      if(namelen%2||off+hdr+namelen+datalen>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}}
+    const nameOff=off+hdr;let name="";for(let k=0;k+1<namelen;k+=2){const c=d[nameOff+k]|(d[nameOff+k+1]<<8);if(c===0)break;name+=String.fromCharCode(c);}
+    const dataOff=nameOff+namelen;b.variables.push({name,guid:gd,offset:base+off,size:hdr+namelen+datalen,dataOff:base+dataOff,dataLen:datalen,state});
+    let nxt=dataOff+datalen;if(!varAt(nxt)&&varAt((nxt+3)&~3))nxt=(nxt+3)&~3;off=nxt;}
+  return Math.min(off,end);}
 const AMITSE_GUID="C811FA38-42C8-4579-A9BB-60E94EDDFB34";
 const PW_HINTS=["password","pwd","svp","supervisor","adminpw","userpw","syspassword","systemlock"];
 function scanPasswords(d,bios){const F=[];
@@ -1033,7 +1053,9 @@ function scanPasswords(d,bios){const F=[];
     // $SVS (System Variable Store) exists on essentially every Mac and holds many settings — its mere
     // presence is NOT a firmware password. We don't flag a password unless a real entry is found.
     F.push({vendor:"Apple EFI",where:"$SVS store #"+(idx+1),kind:"apple-svs",offset:i,length:Math.max(e,s+0x10)-s,start:s,end:Math.max(e,s+0x10),detail:"Apple $SVS variable store — present on all Macs. A firmware password, if set, is stored as a hash here and can't be reliably read from the dump.",conf:"low"});});
-  if(bios){for(const v of bios.variables){const nm=(v.name||"").toLowerCase();
+  // A deleted or half-written copy of a variable is not live; the live copy is listed on its own.
+  const LIVE=[0x7F,0x3F,0xFC,0xF8];
+  if(bios){for(const v of bios.variables){if(v.state!=null&&!LIVE.includes(v.state))continue;const nm=(v.name||"").toLowerCase();
     // An NVRAM variable is a validated structure: the parser delimited its data (dataOff..dataOff+dataLen),
     // so a clear touches only that payload — never a blind fixed window.
     const vValid=v.dataOff!=null&&v.dataLen>0;

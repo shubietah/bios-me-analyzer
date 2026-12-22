@@ -147,10 +147,35 @@ def cmd_join_chips(a):
     manifest_path = Path(str(output) + ".layout.json")
     if output.exists() or manifest_path.exists():
         raise ValueError("Choose new output and manifest filenames")
+    from .multichip import check_layout, strip_padding
     chips = [(os.path.basename(path), _read(path)) for path in a.chips]
+    rep = check_layout(chips)
+    removed = []
+    if not rep["ok"] and a.strip_padding and rep["padding"]:
+        chips, removed = strip_padding(chips, rep)
+        for r in removed:
+            print("Removed %d trailing 0xFF byte(s) past the declared size of chip %d (%s); the original file is unchanged."
+                  % (r["bytes"], r["chip"], r["label"]))
+        rep = check_layout(chips)
+    for problem in rep["problems"]:
+        print("  - " + problem)
+    if not rep["ok"]:
+        if rep["padding"] and not a.strip_padding:
+            print("Use --strip-padding to remove only all-0xFF bytes past the declared chip size.")
+        if not a.ignore_descriptor:
+            print("Refusing to join: chips joined with the wrong size or order shift every region after the joint. "
+                  "Use --ignore-descriptor only for boards without an Intel flash descriptor.")
+            return 2
+    else:
+        print("Chip sizes match the flash descriptor in chip 1 (%s bytes)." % " + ".join("%d" % c for c in rep["declared"]))
+        if rep["reset_vector_at_top"] is False:
+            print("Note: no x86 reset vector in the last 16 bytes; check the chip order.")
     combined, manifest = join_chips(chips)
     if split_chips(combined, manifest) != chips:
         raise ValueError("Internal chip round-trip verification failed")
+    manifest["descriptor_check"] = {k: rep[k] for k in ("ok", "descriptor_chip", "declared", "problems", "reset_vector_at_top")}
+    if removed:
+        manifest["removed_padding"] = removed
     write_new(output, combined, inputs=a.chips)
     write_new(manifest_path, json.dumps(manifest, indent=2).encode(), inputs=a.chips)
     print("Created combined image and layout manifest; verified byte-exact split round trip.")
@@ -238,9 +263,13 @@ def build_parser():
     s = sub.add_parser("tools", help="list detected external tools")
     s.set_defaults(func=cmd_tools)
 
-    s = sub.add_parser("join-chips", help="join chips in explicit address order; retain all bytes")
+    s = sub.add_parser("join-chips", help="join chips in explicit address order; checked against the flash descriptor")
     s.add_argument("chips", nargs="+")
     s.add_argument("--out", required=True)
+    s.add_argument("--strip-padding", action="store_true",
+                   help="remove trailing all-0xFF bytes past a chip's descriptor-declared size")
+    s.add_argument("--ignore-descriptor", action="store_true",
+                   help="join even when sizes/order disagree with the descriptor (boards without an Intel descriptor)")
     s.set_defaults(func=cmd_join_chips)
 
     s = sub.add_parser("split-chips", help="split a combined image using its validated layout manifest")

@@ -5,7 +5,11 @@ HeaderLength=0x30; the 8-bit header checksum covers those 0x30 bytes.
 """
 import os, struct, sys
 
-def me8_region(size=0x180000, version=(8, 1, 0, 1248), bad_ck=False, wipe_ftpr=False, used_mfs=True):
+# $SKU attribute value seen in real ME 8.1 1.5MB firmware (Toshiba C50-A, Dell Inspiron 3521).
+SKU_1_5MB = bytes.fromhex("e01c11c103220000")
+
+
+def me8_region(size=0x180000, version=(8, 1, 0, 1248), bad_ck=False, wipe_ftpr=False, used_mfs=True, sku=SKU_1_5MB):
     me = bytearray(b"\xff" * size)
     me[0:0x10] = bytes([0xEB, 0x0E, 0x90, 0x90] + [0] * 12)  # ROM bypass (non-zero)
     entries = [(b"FTPR", 0x2000, 0x90000, 0x00000000), (b"MFS", 0x92000, 0x40000, 0x00000001),
@@ -32,6 +36,8 @@ def me8_region(size=0x180000, version=(8, 1, 0, 1248), bad_ck=False, wipe_ftpr=F
     struct.pack_into("<I", me, 0x2000 + 0x14, 0x20120621)
     me[mn2:mn2 + 4] = b"$MN2"
     struct.pack_into("<HHHH", me, mn2 + 8, *version)
+    if sku is not None:
+        me[0x2400:0x2410] = b"$SKU" + struct.pack("<I", 4) + sku
     if used_mfs:
         for i in range(0x92000, 0x92000 + 0x30000, 4):
             struct.pack_into("<I", me, i, (i * 2654435761) & 0xFFFFFFFF)

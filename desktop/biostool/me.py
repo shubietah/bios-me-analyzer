@@ -3,6 +3,7 @@ import binascii
 import re
 import struct
 from .util import u8, u16, u32, fill_ratio, sha256
+from . import cse as csemod
 
 PART_DESC = {
     "FTPR": "Fault Tolerant Partition (main RO code, bring-up)",
@@ -86,6 +87,15 @@ class MeRegion:
         self.rom_bypass = False
         self.fpt_ent_base = 0
         self.fpt_broken = False
+        self.layout_table = None
+        self.bpdt = []
+        self.bpdt_entries = []
+        self.cse_manifest = None
+        self.sku_info = {"type": None, "platform": None, "token": None, "label": None,
+                         "source": "unknown", "raw": None}
+        self.svn = None
+        self.vcn = None
+        self.arb_svn = None
         self._parse()
 
     # ------------------------------------------------------------------
@@ -109,6 +119,10 @@ class MeRegion:
             return
         else:
             idx = bytes(d[:0x2000]).find(b"$FPT")
+            lt = csemod.parse_layout_table(d)
+            if lt and lt["fpt_found"]:
+                self._parse_layout(lt)
+                return
             if idx >= 0:
                 self.fpt_off = idx
                 self.warnings.append("$FPT found at unusual offset 0x%X" % idx)
@@ -125,7 +139,101 @@ class MeRegion:
         else:
             self._find_manifest(d)
         self._classify()
+        self._sku_evidence()
         self._sanity()
+
+    def _parse_layout(self, lt):
+        """CSME 12+ region: CSE layout table -> data $FPT + boot partitions (BPDT)."""
+        d = self.data
+        self.layout_table = lt
+        self.layout = "CSE layout table (IFWI %s)" % lt["version"]
+        self.fpt_off = lt["data"][0]
+        if lt["checksum_ok"] is False:
+            self.warnings.append("CSE layout table checksum mismatch (stored 0x%X, calculated 0x%X)"
+                                 % (lt["checksum"], lt["checksum_calc"]))
+        if not lt["bounds_ok"]:
+            self.errors.append("CSE layout table points past the end of the ME region - region truncated")
+        self._parse_fpt()
+        for i, (off, size) in enumerate(lt["bp"]):
+            if not size:
+                continue
+            if off + size > len(d):
+                continue
+            if u32(d, off) not in csemod.BPDT_SIGS:
+                if fill_ratio(d[off:off + min(size, 0x1000)]) > 0:
+                    self.warnings.append("Boot partition %d at 0x%X has no BPDT header" % (i + 1, off))
+                continue
+            bp = csemod.parse_bpdt(d, off, off + size)
+            bp["index"] = i + 1
+            self.bpdt.append(bp)
+            for msg in bp["errors"]:
+                self.errors.append("BP%d: %s" % (i + 1, msg))
+            for ent in bp["entries"]:
+                if not ent["valid"] or ent["name"] == "S-BPDT":
+                    continue
+                fe = FptEntry(ent["name"], "BPDT", ent["offset"], ent["size"], 0, ent["offset"])
+                fe.source = "BP%d" % (i + 1)
+                self.bpdt_entries.append(fe)
+        ftpr = self.entry("FTPR")
+        if ftpr and ftpr.offset + ftpr.length <= len(d):
+            self._find_manifest(d[ftpr.offset:ftpr.offset + ftpr.length], ftpr.offset)
+            self._parse_cpd(ftpr)
+        else:
+            self._find_manifest(d)
+        self._classify()
+        self._sku_evidence()
+        self._sanity()
+
+    def _ftpr_manifest(self):
+        """Locate and parse FTPR.man for CSE firmware (CSME/CSTXE 11+)."""
+        ftpr = self.entry("FTPR")
+        if not ftpr:
+            return None
+        pname, ents = csemod.parse_cpd(self.data, ftpr.offset)
+        if "FTPR.man" not in ents:
+            return None
+        return csemod.parse_manifest(self.data, ftpr.offset + ents["FTPR.man"][0])
+
+    def _sku_evidence(self):
+        """Read SKU / platform / SVN / VCN from the firmware itself.
+
+        Region size is never used: an oversized region often holds 1.5MB
+        firmware, and H/LP is not visible in the size at all."""
+        if not self.version:
+            return
+        mj, mn = self.version[0], self.version[1]
+        si = self.sku_info
+        ftpr = self.entry("FTPR")
+        if mj <= 10 and "TXE" not in self.family:
+            blob = self.partition_bytes("FTPR") if ftpr else None
+            base = ftpr.offset if ftpr else 0
+            if blob is None or not bytes(blob).count(b"$SKU"):
+                blob, base = self.data, 0
+            sk = csemod.pre_cse_sku(blob, mj)
+            if sk:
+                si.update(raw=sk.get("raw"), source="$SKU at 0x%X" % (base + sk["offset"]))
+                if sk["token"]:
+                    si.update(token=sk["token"], label=sk["label"], type=sk["token"])
+            mo = getattr(self, "manifest_off", None)
+            if mo is not None:
+                nums = csemod.pre_cse_numbers(self.data, mo, mj)
+                self.svn, self.vcn = nums.get("svn"), nums.get("vcn")
+            return
+        if mj >= 11 and self.cpd:
+            man = self._ftpr_manifest()
+            self.cse_manifest = man
+            if not man:
+                return
+            self.svn, self.vcn, self.arb_svn = man.get("svn"), man.get("vcn"), man.get("arb_svn")
+            if man.get("sku_type"):
+                plat, psrc = csemod.cse_platform(man, mj, self.version)
+                ptok = csemod.platform_token(mj, mn, plat, man["sku_type"]) if plat else None
+                si.update(type=man["sku_type"], platform=ptok,
+                          raw="caps=0x%08X attrib=0x%X" % (man["sku_caps"], man["sku_attrib"]),
+                          source="FTPR manifest ext 0x0C", platform_source=psrc,
+                          label="%s %s" % (csemod.CSE_SKU_NAMES.get(man["sku_type"], man["sku_type"]),
+                                           ptok or "(platform unknown)"))
+                si["token"] = ("%s_%s" % (man["sku_type"], ptok)) if ptok else None
 
     def _parse_fpt(self):
         d, o = self.data, self.fpt_off
@@ -261,9 +369,16 @@ class MeRegion:
         for i in range(min(n, 128)):
             e = o + hlen + i * 0x18
             nm = bytes(d[e:e + 12]).rstrip(b"\x00").decode("ascii", "replace")
-            off = u32(d, e + 12) & 0x1FFFFFF
+            raw = u32(d, e + 12)
+            off = raw & 0x1FFFFFF
+            huffman = bool(raw >> 25 & 1)
             ln = u32(d, e + 16)
-            if off > ftpr.length or ln > ftpr.length - off:
+            if off > ftpr.length:
+                self.errors.append("CPD entry %s starts past the end of its partition" % nm)
+                continue
+            if ln > ftpr.length - off and not huffman:
+                # Huffman-compressed modules list their unpacked size, which can
+                # legitimately run past the partition; only stored data must fit.
                 self.errors.append("CPD entry %s exceeds its partition" % nm)
                 continue
             self.cpd[nm] = (off, ln)
@@ -294,6 +409,8 @@ class MeRegion:
                                    % (e.name, e.offset, e.length, size))
             elif fill_ratio(self.data[e.offset:end]) == 0 and e.name in ("FTPR", "NFTP"):
                 self.errors.append("Code partition %s is blank" % e.name)
+        for e in self.bpdt_entries:
+            self.fw_end = max(self.fw_end, e.offset + e.length)
         if not self.fpt_broken and not self.entry("FTPR") and self.layout == "FPT" and not self.entry("OPR1"):
             self.errors.append("FTPR (main code partition) missing from FPT")
         if self.checksum_ok is False:
@@ -305,6 +422,9 @@ class MeRegion:
     def entry(self, name):
         for e in self.entries:
             if e.name == name and e.valid:
+                return e
+        for e in self.bpdt_entries:
+            if e.name == name:
                 return e
         return None
 
@@ -346,5 +466,11 @@ class MeRegion:
             "rom_bypass": self.rom_bypass,
             "checksum_ok": self.checksum_ok,
             "partitions": [(e.name, e.offset, e.length, e.kind, e.valid) for e in self.entries],
+            "boot_partitions": [(e.name, e.offset, e.length, getattr(e, "source", "")) for e in self.bpdt_entries],
+            "layout_table": ({k: v for k, v in self.layout_table.items()} if self.layout_table else None),
             "fw_end": self.fw_end,
+            "sku": dict(self.sku_info),
+            "svn": self.svn,
+            "vcn": self.vcn,
+            "arb_svn": self.arb_svn,
         }

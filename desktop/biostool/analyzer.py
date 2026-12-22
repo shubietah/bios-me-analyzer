@@ -135,6 +135,18 @@ class Analysis:
                 self._add("ME $FPT checksum", "PASS", self.me.checksum_info)
             elif self.me.checksum_ok is False:
                 self._add("ME $FPT checksum", "FAIL", self.me.checksum_info + " - repairable")
+            si = getattr(self.me, "sku_info", None) or {}
+            if si.get("token") or si.get("type"):
+                self._add("ME SKU", "INFO", "%s (read from %s%s)" % (
+                    si.get("label") or si.get("token"), si.get("source"),
+                    ", raw %s" % si["raw"] if si.get("raw") else ""))
+            elif self.me.version:
+                self._add("ME SKU", "INFO", "Not recorded in a field this tool reads - confirm SKU/platform with ME Analyzer")
+            nums = [("SVN", getattr(self.me, "svn", None)), ("VCN", getattr(self.me, "vcn", None)),
+                    ("ARB SVN", getattr(self.me, "arb_svn", None))]
+            nums = [(k, v) for k, v in nums if v is not None]
+            if nums:
+                self._add("ME security numbers", "INFO", ", ".join("%s %d" % kv for kv in nums))
             state, _ = self.me.mfs_state()
             self._add("ME data state", "INFO", state)
             for w in self.me.warnings:

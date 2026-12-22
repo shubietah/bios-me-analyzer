@@ -1139,7 +1139,7 @@ function runTests(A){const d=A.data;if(A.bios)for(const w of A.bios.warnings||[]
     // When the ME version can't be read, infer the expected ME from the CPU platform so the user knows which stock ME to flash.
     if(meUnreadable&&!appleImg){try{const xp=(window.BP&&BP.expectedME)?BP.expectedME(A):null;if(xp){const dl=(window.BP&&BP.meLinksHtml)?BP.meLinksHtml(xp.me):"";T(A,"Expected ME","INFO","Based on "+xp.source+" ("+xp.platform+"), this board uses <b>"+xp.me+"</b>. "+(dl?"Download the matching stock ME below, or use the ME Rebuild / Download tab.":"Flash a stock "+xp.me+" image on the ME Rebuild / Download tab.")+" Confirm the exact SKU with ME Analyzer."+dl);}else T(A,"Expected ME","INFO","Couldn't infer the platform automatically (no CPU microcode or known model). Type the laptop model or CPUID on the CPU microcode tab to find the right ME version.");}catch(e){}}
     if(!(appleImg&&meUnreadable)){
-      {const sk=meSkuGuess(A);if(sk&&sk.fw)T(A,"ME SKU","INFO","Read from the firmware: "+sk.label+". Use a stock ME of this same SKU"+(sk.plat?" and platform":"")+" that fits the ME region.");else if(sk)T(A,"ME SKU","INFO","Size hint: "+sk.label+" ("+sk.why+"). This is NOT a firmware recommendation — region size alone doesn't pin the SKU. Confirm with ME Analyzer, then pick the matching "+A.me.versionStr+" file.");}
+      {const sk=meSkuGuess(A);if(sk&&sk.fw)T(A,"ME SKU","INFO","Read from the firmware: "+sk.label+". Use a stock ME of this same SKU"+(sk.plat?" and platform":"")+" that fits the ME region.");else if(sk)T(A,"ME SKU","INFO","SKU "+sk.label+": "+sk.why+". No stock file is suggested until the SKU and platform are known; region size does not pin them.");}
       if(A.me.checksumOk===true)T(A,"ME $FPT checksum","PASS",A.me.checksumInfo);
       else if(A.me.ckAmbiguous)T(A,"ME $FPT checksum","WARN",A.me.checksumInfo);
       else if(A.me.checksumOk===false)T(A,"ME $FPT checksum","FAIL",A.me.checksumInfo+" — repairable");
@@ -1332,7 +1332,10 @@ function meArchiveKey(v){const[mj,mn]=v;if(mj<=8)return "ME "+mj;if(mj<=10)retur
 // Its attribute word holds the SKU type (bits 4-6: 0 Corporate, 1 Consumer, 2 Slim) and its capability word has one
 // bit for PCH-H (bit 8) and one for PCH-LP (bit 9). Checked against named library images (CSME 12-21) and the
 // corpus. Platform is only reported when exactly one of the two bits is set (older CSME sets both).
-function meFwSku(d){if(!d||d.length<0x100)return null;const lim=Math.min(d.length,0x1000000);
+// Firmware SKU from the CSE manifest extension 0x0C (FWSKUCaps / FWSKUAttrib), following the public format notes
+// used by ME Analyzer. CSME 11 records H/LP in FWSKUAttrib bits 10-11 (builds >= 11.0.0.1205); CSME 12+ in the
+// capability bits 8 (H) and 9 (LP). Anything not recorded stays null - never guessed from region size.
+function meFwSku(d,ver){if(!d||d.length<0x100)return null;const lim=Math.min(d.length,0x1000000);
   const pat=[0x24,0x4D,0x4E,0x32];let guard=0;
   for(let i=0x1C;i+4<=lim&&guard<64;i++){if(d[i]!==0x24||d[i+1]!==0x4D||d[i+2]!==0x4E||d[i+3]!==0x32)continue;guard++;
     const h=i-0x1C;const hlen=u32(d,h+4)*4,size=u32(d,h+0x18)*4;if(!(hlen>0&&hlen<0x2000&&size>hlen&&size<0x20000))continue;
@@ -1340,10 +1343,26 @@ function meFwSku(d){if(!d||d.length<0x100)return null;const lim=Math.min(d.lengt
     while(o+8<=end){const t=u32(d,o),l=u32(d,o+4);if(l<8||o+l>end+0x100)break;
       if(t===0x0C&&l>=0x30&&o+0x30<=d.length){const caps=u32(d,o+8),at=u32(d,o+0x28);const ty=(at>>4)&7;
         const type=ty===0?"COR":ty===1?"CON":ty===2?"SLM":null;if(!type)return null;
-        const hb=(caps>>>8)&1,lb=(caps>>>9)&1;const plat=hb&&!lb?"H":lb&&!hb?"LP":null;return{type,plat};}
+        const hb=(caps>>>8)&1,lb=(caps>>>9)&1;let plat=hb&&!lb?"H":lb&&!hb?"LP":null;
+        const mv=(ver&&ver.length===4)?ver:[u16(d,h+0x24),u16(d,h+0x26),u16(d,h+0x28),u16(d,h+0x2A)];
+        if(mv[0]===11){plat=vcmp(mv,[11,0,0,1205])>=0?({0:"H",1:"LP"})[(at>>>10)&3]||null:null;}
+        if(plat==="H"&&mv[0]===14&&mv[1]===5)plat="V";if(plat==="LP"&&mv[0]===13&&type==="SLM")plat="N";
+        return{type,plat,caps:caps>>>0,attrib:at>>>0};}
       o+=l;}}
   return null;}
-const SKU_NAME={COR:"Corporate (COR)",CON:"Consumer (CON)",SLM:"Slim (SLM)"};
+// Pre-CSE ME 6-10 "$SKU" attribute record (big-endian bit fields). Unknown encodings return token null.
+function mePreCseSku(d,mj){if(!d)return null;const lim=Math.min(d.length,0x1000000);
+  for(let i=0;i+16<=lim;i++){if(d[i]!==0x24||d[i+1]!==0x53||d[i+2]!==0x4B||d[i+3]!==0x55)continue;
+    if(!(d[i+4]===3||d[i+4]===4)||d[i+5]||d[i+6]||d[i+7])continue;
+    const b=k=>d[i+8+k];const hex=n=>Array.from(d.subarray(i+8,i+8+n)).map(x=>x.toString(16).padStart(2,"0")).join("").toUpperCase();
+    if(mj<=6){const raw=((b(0)<<24)|(b(1)<<16)|(b(2)<<8)|b(3))>>>0;const M={0x701C0000:"1.5MB",0x77DCEE00:"5MB_MB",0x77FCEE00:"5MB_MB",0xF7FEFE00:"5MB_MB",0x77DC6E00:"5MB_DT",0x77FC6E00:"5MB_DT",0xF7FE7E00:"5MB_DT"};
+      return{token:mj===6?(M[raw]||null):null,raw:"0x"+hex(4),offset:i};}
+    const slim=b(3)&0x80?1:0;const typ=(b(4)>>4)&7;const size=b(4)&0xF;let token=null;
+    if(mj===7&&slim)token="SLM";else if(mj===7||mj===8)token=size===3?"1.5MB":size===10?"5MB":null;
+    else if(mj===9||mj===10)token=({0:"5MB",1:"1.5MB",2:"SLM"})[typ]||null;
+    return{token,raw:"0x"+hex(8),offset:i};}
+  return null;}
+const SKU_NAME={COR:"Corporate (COR)",CON:"Consumer (CON)",SLM:"Slim (SLM)",SVR:"Server (SVR)","1.5MB":"1.5MB (Consumer)","5MB":"5MB (Corporate / AMT)","5MB_MB":"5MB Mobile (AMT)","5MB_DT":"5MB Desktop (AMT)",IGN:"Ignition"};
 function skuLabel(t,p){return (SKU_NAME[t]||t)+(p?", "+p+" platform":"");}
 // Step-by-step fix guide shown whenever an ME file doesn't match the board (wrong SKU/platform, too big, no
 // matching library file). Returns plain-text steps; callers number them in an alert or render them as a list.
@@ -1352,7 +1371,7 @@ function meFixSteps(A,o){o=o||{};const me=A&&A.me;if(!me||!me.version)return [];
   const line=String(me.family||"ME").replace(/\s*\d+$/,"")+" "+me.version[0]+"."+me.version[1]+".x";
   let L=null;try{L=o.latest||((window.BP&&BP.meAnalyzer)?(BP.meAnalyzer(A)||{}).latest:null);}catch(e){}
   const best=L&&!L.none?(L.best||(L.links&&L.links[0])):null;const steps=[];
-  steps.push("Your board needs: "+line+(sk?", "+sk.label+(sk.fw?"":" (size hint — confirm it)"):"")+(sz?", and a file whose data fits the "+human(sz)+" ME region":"")+". Consumer/Corporate and H/LP must match exactly.");
+  steps.push("Your board needs: "+line+(sk?", "+sk.label+(sk.fw?"":" (not read from the firmware — confirm with ME Analyzer)"):"")+(sz?", and a file whose data fits the "+human(sz)+" ME region":"")+". Consumer/Corporate and H/LP must match exactly.");
   if(best)steps.push("Download the right file: Regions & ME tab → ME Analyzer → \"Stock ME downloads that fit this board\" → the one marked ★ Best match ("+best.f+" "+best.s+" v"+best.v+"). Unzip it if needed so you have a .bin file.");
   else{steps.push("The library has no stock "+line+" image that fits this board, so don't use a bigger or different-SKU file.");
     steps.push("Use one of these instead: (a) keep this board's own ME and clean it — Repair / Unlock → Clean ME data; (b) take the ME region from a working dump of the SAME board model (Components & Edit → ME region → Download on the donor, then Replace here); (c) build a new region with Intel FIT set to "+(sz?human(sz):"this region size")+".");}
@@ -1366,20 +1385,22 @@ function meFixSteps(A,o){o=o||{};const me=A&&A.me;if(!me||!me.version)return [];
 function meFixText(A,o){const st=meFixSteps(A,o);return st.length?"\n\nHOW TO FIX IT — step by step:\n"+st.map((t,i)=>(i+1)+". "+t).join("\n"):"";}
 function meFixHtml(A,o){o=o||{};const st=meFixSteps(A,o);if(!st.length)return "";return "<div style='margin-top:8px'>"+(o&&o.noTitle?"":"<b>How to fix it — step by step</b>")+"<ol style='margin:6px 0 0 18px;padding:0'>"+st.map(t=>"<li style='margin:3px 0'>"+esc(t)+"</li>").join("")+"</ol></div>";}
 function meSkuGuess(A){const me=A.me;if(!me||!me.version)return null;const mj=me.version[0];
-  const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const sz=r?r.size:A.size;const used=Math.max(me.fwEnd||0,0);
-  if(mj>=11&&!/TXE/i.test(me.family||"")){if(A._fwSku===undefined){try{A._fwSku=meFwSku(A.data.subarray(A.meBase||0,(A.meBase||0)+sz));}catch(e){A._fwSku=null;}}
-    const f=A._fwSku;if(f)return{token:f.type,plat:f.plat,label:skuLabel(f.type,f.plat),why:"read from the firmware's own SKU record (FTPR manifest)",loose:false,fw:true};}
-  // Region/used size is a HINT only, never a recommendation: Intel SKUs don't map 1:1 to region size, so we
-  // mark these loose and tell the user to confirm with ME Analyzer (audit: don't recommend firmware by size alone).
-  if(mj>=6&&mj<=10){const big=used>0x280000||sz>0x300000;return{token:big?"5MB":"1.5MB",label:big?"5MB (Corporate / AMT)":"1.5MB (Consumer)",why:"ME region "+human(sz)+(used?", firmware ends at "+hx(used):"")+" — a size hint only, confirm the SKU with ME Analyzer",loose:true};}
-  if(mj>=11){const cor=sz>0x380000;return{token:cor?"COR":"CON",label:cor?"Corporate (COR)":"Consumer (CON)",why:"ME region "+human(sz)+" — a size hint only, confirm H/LP and COR/CON with ME Analyzer",loose:true};}
-  return null;}
+  const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const sz=r?r.size:A.size;const base=A.meBase||0;
+  if(/TXE/i.test(me.family||""))return{token:null,label:"unknown",why:"TXE SKU is not read by this tool - confirm with ME Analyzer",loose:true};
+  if(mj>=11){if(A._fwSku===undefined){try{A._fwSku=meFwSku(A.data.subarray(base,base+sz),me.version);}catch(e){A._fwSku=null;}}
+    const f=A._fwSku;if(f&&f.plat)return{token:f.type,plat:f.plat,label:skuLabel(f.type,f.plat),why:"read from the firmware's own SKU record (FTPR manifest extension 0x0C)",loose:false,fw:true};
+    if(f)return{token:null,type:f.type,label:skuLabel(f.type,null)+", platform not recorded",why:"the firmware names "+f.type+" but not H/LP - confirm the platform with ME Analyzer",loose:true};
+    return{token:null,label:"unknown",why:"the firmware's SKU record was not found - confirm CON/COR and H/LP with ME Analyzer",loose:true};}
+  // ME 6-10: read the "$SKU" record. Region size is NOT used: e.g. a 4 MB region can hold 1.5MB firmware.
+  if(A._preSku===undefined){try{A._preSku=mePreCseSku(A.data.subarray(base,base+sz),mj);}catch(e){A._preSku=null;}}
+  const p=A._preSku;if(p&&p.token)return{token:p.token,label:SKU_NAME[p.token]||p.token,why:"read from the firmware's $SKU record ("+p.raw+")",loose:false,fw:true};
+  return{token:null,label:"unknown",why:"no readable $SKU record - confirm the SKU with ME Analyzer",loose:true};}
 function vcmp(a,b){for(let i=0;i<4;i++)if(a[i]!==b[i])return a[i]-b[i];return 0;}
 function findFirmware(A){const me=A.me;if(!me||!me.version)return null;const v=me.version,mj=v[0];
   const fam=/TXE/.test(me.family)?(mj>=3?"CSTXE":"TXE"):(mj>=11?"CSME":"ME");
   const list=(ME_REPO_DB.fam[fam]||"").split("|").filter(Boolean).map(n=>{const p=n.split("_");return{name:n,ver:p[0].split(".").map(Number),sku:p.slice(1,-1).join("_"),type:p[p.length-1]};}).filter(f=>f.ver.length===4&&f.ver.every(n=>Number.isInteger(n)&&n>=0&&n<=65535)&&["RGN","EXTR","EXTR-Y","EXTR-N"].includes(f.type));
-  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||!sku.token)return false;const parts=f.sku.split("_");if(!parts.includes(sku.token))return false;
-    if(sku.plat&&(parts.includes("H")||parts.includes("LP"))&&!parts.includes(sku.plat))return false;return true;};
+  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||!sku.token)return false;const parts=f.sku.split("_");if(!sku.token.split("_").every(t=>parts.includes(t)))return false;
+    if(sku.plat&&!parts.includes(sku.plat))return false;return true;};
   const same=list.filter(f=>f.ver[0]===v[0]&&f.ver[1]===v[1]);
   const rank=f=>(f.type==="RGN"?0:1);
   let exact=same.filter(f=>vcmp(f.ver,v)===0).sort((a,b)=>(skuOk(b)-skuOk(a))||(rank(a)-rank(b)));
@@ -1489,7 +1510,7 @@ function buildJsonReport(A){
       errors:m.errors||[],warnings:m.warnings||[],
       partitions:(m.entries||[]).filter(e=>e.valid).map(e=>({name:e.name,kind:e.kind,offset:num(e.offset),length:num(e.length),desc:e.desc||""}))};
     try{const an=(window.BP&&BP.meAnalyzer)?BP.meAnalyzer(A):null;
-      if(an)R.me.analyzer={generation:an.gen,sku:an.sku?{token:an.sku.token,label:an.sku.label,platform:an.sku.plat||null,source:an.sku.fw?"firmware":"size hint"}:null,
+      if(an)R.me.analyzer={generation:an.gen,sku:an.sku?{token:an.sku.token,label:an.sku.label,platform:an.sku.plat||null,source:an.sku.fw?"firmware":"unknown"}:null,
         origin:an.origin?an.origin.type:null,mfsState:an.mfs||null,
         health:(an.health||[]).map(h=>({level:h.lvl,text:h.t})),
         latest:an.latest&&!an.latest.none?{newer:!!an.latest.newer,newest:an.latest.newestVer||null,best:an.latest.best?an.latest.best.n:null,compatible:an.latest.links.length,hidden:an.latest.wrong.length}:null};}catch(e){}
@@ -1499,7 +1520,8 @@ function buildJsonReport(A){
   try{if(window.BP&&BP.secureBootSummary){const sb=BP.secureBootSummary(A);if(sb&&sb.present)R.secureBoot={enrolled:sb.enrolled,mode:sb.mode,keys:sb.keys,certs:sb.certs,hashes:sb.hashes};}}catch(e){}
   try{if(window.BP&&BP.amdSummary){const ps=BP.amdSummary(A);if(ps)R.psp=ps;}}catch(e){}
   try{const fw=findFirmware(A);if(fw)R.firmware={family:fw.fam,sku:fw.sku?fw.sku.label:null,
-    exact:fw.exact.map(f=>f.name),nearest:fw.nearest.map(f=>f.name),archive:fw.archiveName||null};}catch(e){}
+    exact:fw.exact.map(f=>f.name),nearest:fw.nearest.map(f=>f.name),archive:fw.archiveName||null};
+    if(fw){const rp=rebuildPlan(A);R.firmware.fileName=rp.file_name||null;R.firmware.matchStatus=rp.match_status||null;R.firmware.compatibilityVerified=false;}}catch(e){}
   R.passwords=(A.passwords||[]).map(f=>({vendor:f.vendor,where:f.where,offset:num(f.offset),confidence:f.conf,validated:!!f.validated}));
   if(A.device)R.device={headline:A.device.headline,confidence:A.device.confidence,platform:A.device.platform||null,pcBios:!!A.device.pcBios,meFile:!!A.device.meFile};
   R.tests=(A.tests||[]).map(t=>({status:t.status,name:t.name,detail:t.detail}));
@@ -3469,10 +3491,12 @@ window.ME_LINKS_META={"CSME11.0_CON_H_D_v11.0.26.3000_RGN.bin":{"b":2031616,"u":
   BP.meLinkCheck = function (e, ctx) {
     ctx = ctx || {}; const f = linkFacts(e); const sku = ctx.sku && !ctx.sku.loose ? ctx.sku : null; const why = [];
     let bad = false, unsure = false;
-    if (sku && f.k && f.k !== sku.token) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
+    const skuBase = sku && sku.token ? String(sku.token).split("_")[0] : null;
+    const platFam = x => x === "V" ? "H" : x === "N" ? "LP" : x;
+    if (sku && f.k && f.k !== sku.token && f.k !== skuBase) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
     else if (sku && !f.k) { unsure = true; why.push("SKU unknown"); }
     else if (!sku) unsure = true;
-    if (sku && sku.plat && f.p && f.p !== sku.plat) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
+    if (sku && sku.plat && f.p && platFam(f.p) !== platFam(sku.plat)) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
     else if (sku && sku.plat && !f.p) { unsure = true; why.push("H/LP unknown"); }
     else if (sku && !sku.plat && f.p) { unsure = true; why.push("PCH-" + f.p + " image — confirm your board is PCH-" + f.p); }
     if (ctx.region) {

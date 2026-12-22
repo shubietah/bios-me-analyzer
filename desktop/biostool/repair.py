@@ -170,6 +170,11 @@ def clean_me_data(an):
     if changed:
         an.me.fix_fpt_checksum(buf, me_base)
         log.append("Recomputed ME $FPT checksum.")
+        if mj >= 11:
+            log.append("WARNING (CSME %d): this clean also removes the OEM FIT configuration kept in MFS. "
+                       "ME Analyzer then reads the region as an Update image without FIT settings. If the "
+                       "board needs its OEM settings, rebuild the region with Intel FIT from the stock RGN "
+                       "instead, and keep your original dump." % mj)
         if 6 <= mj <= 10:
             log.append("ME %d: if the board still reports ME errors after flashing, rebuild the region from the "
                        "stock RGN with Intel FITC, which also re-applies the OEM settings." % mj)

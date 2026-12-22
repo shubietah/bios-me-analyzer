@@ -35,6 +35,13 @@ class MeCleanOffsets(unittest.TestCase):
         self.assertEqual((changed[0], changed[-1] + 1), (0x3000, 0x4000))
         self.assertEqual(r.data[0x2000:0x3000], bytes(d[0x2000:0x3000]))
 
+    def test_csme11_plus_clean_warns_about_fit_settings(self):
+        an = fake_analysis(self.region())
+        an.me.version = (12, 0, 20, 1307)
+        r = repair.clean_me_data(an)
+        self.assertTrue(r.changed)
+        self.assertTrue(any("OEM FIT configuration" in line for line in r.log), r.log)
+
     def test_me_cleaner_refuses_layout_table(self):
         r = repair.me_cleaner_full(fake_analysis(self.region()))
         self.assertFalse(r.changed)

@@ -31,7 +31,7 @@ The me_cleaner-style clean had the same base problem. It also assumed FTPR is in
 | HP 250 G7 (CSME 12.0) | MFS, FLOG | all inside MFS (0x7000, 0x64000) and FLOG (0x6D000, 0x1000) | no new errors; file system Initialized → Unconfigured |
 | 9 × ME 6–10 | refused | — | — |
 
-**What the clean loses on CSME 11/12.** ME Analyzer no longer sees the FIT configuration: the FIT version and chipset fields disappear. This is the reason the web refuses this clean on CSME 11–16 ("not Intel's verified cleaning method"). The desktop still allows it; whether it should refuse like the web is an owner decision, left open here.
+**What the clean loses on CSME 11/12.** ME Analyzer no longer sees the FIT configuration: the FIT version and chipset fields disappear. The web refuses this clean on CSME 11–16 ("not Intel's verified cleaning method"). The owner chose on 2026-12-22 to keep it allowed on the desktop, so the desktop now adds a warning on CSME 11+: the OEM FIT configuration is removed, and an Intel FIT rebuild is the route when those settings are needed.
 
 **ME 6–10.** The desktop refuses, because those generations keep their data in EFFS/FCRS, not MFS. The web blanks MFS/MFSB/EFFS/FLOG/SCA1 on ME 6–10, so the two disagree. That's also left open.
 
@@ -39,7 +39,7 @@ The analyzer's results on the corpus are unchanged, and the original dumps are u
 
 ## Tests
 
-- `desktop/test_me_clean.py`: 3 new tests on a synthetic IFWI 1.6 region (entry offset, MFS-only change, me_cleaner refusal).
+- `desktop/test_me_clean.py`: 4 new tests on a synthetic IFWI 1.6 region (entry offset, MFS-only change, CSME 11+ FIT warning, me_cleaner refusal).
 - All other desktop tests and the self-test pass.
 
 ## Follow-up

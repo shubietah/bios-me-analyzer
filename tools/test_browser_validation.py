@@ -2,6 +2,7 @@
 
 Requires Python Playwright and Chromium (or BIOSME_CHROMIUM path).
 """
+import base64
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +20,10 @@ import test_nvram_vss as vss
 import test_ec
 import test_identity as tid
 from biostool import identity as identmod
+import make_me8_samples as m8
+import test_me_candidate as tmc
+from biostool import me_rebuild
+from biostool.analyzer import Analysis
 from biostool import ec as ecmod
 
 
@@ -136,6 +141,25 @@ class BrowserValidation(unittest.TestCase):
                                  list(d))
         self.assertEqual(web, desk)
         self.assertEqual(desk[0][1], 0x3000)
+
+    def test_me_candidate_parity(self):
+        boards = [bytes(m8.full_image(m8.me8_region())), bytes(m8.full_image(m8.me8_region(sku=b"\x00" * 8)))]
+        files = [("8.1.0.1248_1.5MB_PRD_RGN.bin", bytes(m8.me8_region())),
+                 ("8.1.0.1248_5MB_PRD_RGN.bin", bytes(m8.me8_region())),
+                 ("8.1.0.1248_1.5MB_PRD_RGN.bin", bytes(m8.me8_region(sku=tmc.SKU_5MB))),
+                 ("8.1.0.1248_1.5MB_PRD_RGN.bin", bytes(m8.me8_region(sku=b"\x00" * 8))),
+                 ("9.5.20.1742_1.5MB_PRD_RGN.bin", bytes(m8.me8_region(version=(9, 5, 20, 1742)))),
+                 ("donor_full.bin", bytes(m8.full_image(m8.me8_region())))]
+        for b in boards:
+            an = Analysis("board.bin", b)
+            for name, data in files:
+                desk = me_rebuild.check_candidate(an, name, data)
+                web = self.page.evaluate("""async ([b, name, c]) => {
+                  const bin = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
+                  const A = await analyze('board.bin', bin(b).buffer);
+                  const r = checkCandidate(A, name, bin(c)); return [r.ok, r.sku ? r.sku.token : null, r.data.length]; }""",
+                                         [base64.b64encode(b).decode(), name, base64.b64encode(data).decode()])
+                self.assertEqual(web, [desk["ok"], desk["sku"]["token"] if desk["sku"] else None, len(desk["data"])], name)
 
     def test_truncated_fpt(self):
         result = self.page.evaluate("""() => {

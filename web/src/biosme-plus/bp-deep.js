@@ -183,10 +183,12 @@
   BP.meLinkCheck = function (e, ctx) {
     ctx = ctx || {}; const f = linkFacts(e); const sku = ctx.sku && !ctx.sku.loose ? ctx.sku : null; const why = [];
     let bad = false, unsure = false;
-    if (sku && f.k && f.k !== sku.token) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
+    const skuBase = sku && sku.token ? String(sku.token).split("_")[0] : null;
+    const platFam = x => x === "V" ? "H" : x === "N" ? "LP" : x;
+    if (sku && f.k && f.k !== sku.token && f.k !== skuBase) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
     else if (sku && !f.k) { unsure = true; why.push("SKU unknown"); }
     else if (!sku) unsure = true;
-    if (sku && sku.plat && f.p && f.p !== sku.plat) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
+    if (sku && sku.plat && f.p && platFam(f.p) !== platFam(sku.plat)) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
     else if (sku && sku.plat && !f.p) { unsure = true; why.push("H/LP unknown"); }
     else if (sku && !sku.plat && f.p) { unsure = true; why.push("PCH-" + f.p + " image — confirm your board is PCH-" + f.p); }
     if (ctx.region) {

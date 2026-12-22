@@ -60,6 +60,8 @@ def text_report(an):
         for e in an.me.entries:
             if e.valid:
                 L.append("  %-5s %-4s 0x%08X +0x%08X  %s" % (e.name, e.kind, e.offset, e.length, e.desc))
+        for e in getattr(an.me, "bpdt_entries", []):
+            L.append("  %-5s %-4s 0x%08X +0x%08X  %s (boot partition %s)" % (e.name, e.kind, e.offset, e.length, e.desc, getattr(e, "source", "")))
     if an.passwords:
         L.append("")
         L.append("PASSWORD / LOCK FINDINGS")
@@ -86,7 +88,7 @@ def html_report(an):
         me += "<table><tr><th>Partition</th><th>Type</th><th>Offset</th><th>Size</th><th>Description</th></tr>" + \
             "".join("<tr><td>%s</td><td>%s</td><td class=mono>0x%08X</td><td>%s</td><td>%s</td></tr>"
                     % (_b(e.name), _b(e.kind), e.offset, human(e.length), _b(e.desc))
-                    for e in an.me.entries if e.valid) + "</table>"
+                    for e in (list(e for e in an.me.entries if e.valid) + list(getattr(an.me, "bpdt_entries", [])))) + "</table>"
     pw = ""
     if an.passwords:
         pw = "<h2>Password / lock findings</h2><table><tr><th>Vendor</th><th>Where</th><th>Offset</th><th>Confidence</th><th>Detail</th></tr>" + \

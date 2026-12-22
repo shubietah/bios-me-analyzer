@@ -57,7 +57,7 @@ class BrowserValidation(unittest.TestCase):
               ME_REPO_DB.fam.CSME=names.join('|');
               try {
                 const A={data:new Uint8Array(0),size:0x200000,meBase:0,
-                  ifd:{valid:false},_fwSku:null,
+                  ifd:{valid:false},_fwSku:{type:'CON',plat:'LP'},
                   me:{version:[11,8,50,1234],versionStr:'11.8.50.1234',
                     family:'CSME',entries:[],fwEnd:0}};
                 const p=rebuildPlan(A);
@@ -76,6 +76,28 @@ class BrowserValidation(unittest.TestCase):
         }""")
         self.assertTrue(result["fptBroken"])
         self.assertIn("Truncated FPT header", result["errors"])
+
+    def test_firmware_sku_parity(self):
+        """Browser and desktop read the same SKU fields (values from real dumps)."""
+        import test_cse_structures as t
+        from biostool import cse
+        for raw, major in (("7f5cff0d0a430000", 8), ("e01c11c103220000", 8), ("609a11b113220000", 9),
+                           ("c0ba11f113220000", 10), ("701c000000000000", 6), ("77dcee0000000000", 6),
+                           ("1234567800000000", 6)):
+            blob = t.sku_blob(raw, 3 if major == 6 else 4)
+            want = cse.pre_cse_sku(blob, major)["token"]
+            got = self.page.evaluate("([d, mj]) => (mePreCseSku(new Uint8Array(d), mj) || {}).token || null",
+                                     [list(blob), major])
+            self.assertEqual(got, want, (raw, major))
+        for caps, attrib, ver in ((0xB111BFD0, 0x2610, (11, 6, 25, 1229)), (0xB111BFD0, 0x2610, (11, 0, 0, 1180)),
+                                  (0xB111BFD0 & ~(1 << 8), 0x2010, (12, 0, 20, 1307)),
+                                  (0xB111BFD0, 0x2010, (12, 0, 20, 1307)), (0xB111BFD0 & ~(1 << 9), 0x2000, (14, 5, 0, 1000))):
+            m = t.manifest([t.ext0c(caps, attrib)], version=ver)
+            man = cse.parse_manifest(m, 0)
+            plat = cse.cse_platform(man, ver[0], ver)[0]
+            plat = cse.platform_token(ver[0], ver[1], plat, man["sku_type"]) if plat else None
+            got = self.page.evaluate("([d, v]) => meFwSku(new Uint8Array(d), v)", [list(m), list(ver)])
+            self.assertEqual((got["type"], got["plat"]), (man["sku_type"], plat), ver)
 
     def test_no_browser_exceptions(self):
         self.assertEqual(self.errors, [])

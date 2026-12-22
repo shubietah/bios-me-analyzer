@@ -125,6 +125,18 @@ class BrowserValidation(unittest.TestCase):
             self.assertEqual(browser, [[f["group"], f["name"], f["text"], f["off"], f["len"], f["where"], bool(f.get("ph"))]
                                        for f in desktop])
 
+    def test_layout_table_partition_offsets(self):
+        """CSME 12+ $FPT entry offsets count from the Data partition, in both engines."""
+        from test_cse_structures import layout16
+        from biostool.me import MeRegion
+        d = bytes(layout16())
+        me = MeRegion(d)
+        desk = [[e.name, me.entry_start(e), e.length] for e in me.entries if e.valid]
+        web = self.page.evaluate("d => parseME(new Uint8Array(d)).entries.filter(e => e.valid).map(e => [e.name, e.offset, e.length])",
+                                 list(d))
+        self.assertEqual(web, desk)
+        self.assertEqual(desk[0][1], 0x3000)
+
     def test_truncated_fpt(self):
         result = self.page.evaluate("""() => {
           const d=new Uint8Array(256);d.set([36,70,80,84],252);

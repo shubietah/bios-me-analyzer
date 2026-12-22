@@ -39,3 +39,11 @@ Local validation (Linux, Python 3):
 ## Resume
 
 Read DEVELOPMENT_HANDOVER.md and this file, inspect current branch head before edits. Private corpus is a sibling of repository (`../private-corpus`, `../extracted-corpus`, `../private-results`) and may need rematerialization after environment loss. All original Library items remain unchanged. Do not publish proprietary firmware. Finish independent software work before claiming blocked acceptance complete. Keep PR #3 draft.
+
+## Firmware matching / web follow-up checkpoint
+
+Implemented strict version-row validation, exact SKU tokens, no EXTR or ambiguous H/LP default, unknown SKU rejected, JSON-serializable candidate records, hash verification separated from compatibility, and source/hash retention in the index generator. Existing MEGA mappings and URLs retained. No new upstream firmware hashes have been fabricated or inserted into the legacy bundled database.
+
+Commands: `python3 desktop/test_me_matching.py` (10 passed), `python3 tools/test_me_repo_index.py` (3 passed), `python3 desktop/test_firmware_validation.py` (12 passed), `python3 web/build_web.py` (success; both offline copies byte-identical).
+
+Browser source now matches the candidate-default restrictions and UEFI/VSS/FPT bounds checks. `python3 tools/test_browser_validation.py` could not start the system Chromium wrapper: `/usr/lib/chromium/chromium` is absent. `python3 -m playwright install chromium` failed with HTTP 403 from the environment's network proxy. Browser acceptance remains BLOCKED, not passed. Windows startup and physical boot acceptance also remain pending. Milestones 3 and 14 are partial; 15 is not validated. Continue with software tasks and pure JavaScript checks while browser binary is unavailable.

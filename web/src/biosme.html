@@ -446,7 +446,7 @@ function parseME(d){
   else findMN2(d,0,Math.min(d.length,0x200000),m);
   classify(m); sanity(d,m); return m;
 }
-function parseFPT(d,m){const o=m.fptOff;m.num=u32(d,o+4);m.hver=u8(d,o+8);m.hlen=u8(d,o+10)||0x20;
+function parseFPT(d,m){const o=m.fptOff;if(o+0x20>d.length){m.errors.push("Truncated FPT header");m.fptBroken=true;m.num=0;return;}m.num=u32(d,o+4);m.hver=u8(d,o+8);m.hlen=u8(d,o+10)||0x20;
   if(m.num>64||m.num===0){m.errors.push("FPT header is damaged (claims "+m.num+" partitions) — the ME partition table can't be read");m.fptBroken=true;m.num=0;return;}
   // The partition entries follow the 0x20-byte $FPT header. ME 2-11 images usually store HeaderLength=0x30
   // because it also counts the 0x10-byte ROM-bypass vector in front of $FPT, so "o+hlen" is wrong there.
@@ -522,12 +522,19 @@ function detectVendor(d){const head=d.subarray(0,Math.min(d.length,8388608));
   if(best!=="Apple EFI"){const oem=[["HP",["Hewlett-Packard","HP Inc","HPQOEM"]],["Dell",["Dell System","Dell Inc","DVAR"]],["Lenovo",["LENOVO","ThinkPad"]]];
     for(const[name,pats] of oem){if(pats.some(p=>find(head,strPat(p))>=0)){detail.push(name);const eng=best==="unknown"?"":best.replace(" Aptio","").replace(" H2O","");best=eng?name+" ("+eng+")":name;break;}}}
   return {vendor:best,detail:detail.join(", ")};}
-function scanBios(d,base){const b={base,vendor:"unknown",detail:"",volumes:0,stores:[],variables:[]};
+function scanBios(d,base){const b={base,vendor:"unknown",detail:"",volumes:0,stores:[],variables:[],warnings:[],volumeDetails:[]};
   const slice=d.subarray(base);const v=detectVendor(slice);b.vendor=v.vendor;b.detail=v.detail;
   // FV scan
-  let off=0;while(off+0x40<=slice.length){if(slice[off+0x28]===0x5F&&slice[off+0x29]===0x46&&slice[off+0x2A]===0x56&&slice[off+0x2B]===0x48){b.volumes++;const len=u32(slice,off+0x20);if(len>=0x1000&&len%0x1000===0){off+=len;continue;}}off+=0x1000;}
+  let off=0;while(off+0x40<=slice.length){if(ascii(slice,off+0x28,4)==="_FVH"){
+    const len=u32(slice,off+0x20),high=u32(slice,off+0x24),hlen=u16(slice,off+0x30);
+    if(high!==0||len<0x38||len>slice.length-off)b.warnings.push("FV at "+hx(base+off)+" has invalid/truncated length");
+    else if(hlen<0x38||hlen%2||hlen>len)b.warnings.push("FV at "+hx(base+off)+" has invalid header length");
+    else{let sum=0;for(let i=0;i<hlen;i+=2)sum=(sum+u16(slice,off+i))&0xFFFF;
+      b.volumes++;b.volumeDetails.push({offset:base+off,size:len,headerLength:hlen,checksumOk:sum===0});
+      if(sum)b.warnings.push("FV at "+hx(base+off)+" header checksum mismatch");
+      if(len>=0x1000&&len%0x1000===0){off+=len;continue;}}}off+=0x1000;}
   // VSS
-  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=u32(slice,i+4);if(size>0&&size<slice.length){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}}}
+  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=i+8<=slice.length?u32(slice,i+4):0;if(size>=0x10&&size<=slice.length-i){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}else b.warnings.push(fmt+" store at "+hx(base+i)+" has invalid/truncated size");}}
   for(const i of findAll(slice,strPat("NVAR"))){const size=u32(slice,i+4)&0xFFFFFF;if(size>0&&size<0x10000){const nameOff=i+9;let nend=nameOff;while(nend<slice.length&&nend<nameOff+64&&slice[nend]!==0)nend++;b.variables.push({name:ascii(slice,nameOff,nend-nameOff),guid:"AMI-NVAR",offset:base+i,size,dataOff:0,dataLen:0});}if(!b.stores.find(s=>s[0]==="NVAR"))b.stores.push(["NVAR",base+i,size]);}
   for(const i of findAll(slice,strPat("EVSA")))b.stores.push(["EVSA",base+(i>=4?i-4:i),0]);
   for(const sig of ["$SVS","Fsys"]){for(const i of findAll(slice,strPat(sig)))b.stores.push(["Apple:"+sig,base+i,0]);}
@@ -535,7 +542,7 @@ function scanBios(d,base){const b={base,vendor:"unknown",detail:"",volumes:0,sto
 function parseVSS(d,storeOff,size,fmt,base,b){let off=storeOff+0x10;const end=Math.min(storeOff+size,d.length);let g=0;
   while(off+0x20<end&&g<20000){g++;if(d[off]!==0xAA){if(d[off]===0xFF)break;off++;continue;}if(u16(d,off)!==0x55AA){off++;continue;}
     const state=d[off+2];const namelen=u32(d,off+8),datalen=u32(d,off+12);if(namelen>1024||namelen===0||datalen>size){off++;continue;}
-    const gd=guid(d,off+16);const nameOff=off+0x20;let name="";for(let k=0;k<namelen-2;k+=2){const c=d[nameOff+k];if(c===0)break;name+=String.fromCharCode(c);}
+    if(namelen%2||off+0x20+namelen+datalen>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}const gd=guid(d,off+16);const nameOff=off+0x20;let name="";for(let k=0;k<namelen-2;k+=2){const c=d[nameOff+k];if(c===0)break;name+=String.fromCharCode(c);}
     const dataOff=nameOff+namelen;b.variables.push({name,guid:gd,offset:base+off,size:0x20+namelen+datalen,dataOff:base+dataOff,dataLen:datalen,state});
     off=(dataOff+datalen+3)&~3;}}
 const AMITSE_GUID="C811FA38-42C8-4579-A9BB-60E94EDDFB34";
@@ -613,7 +620,7 @@ async function analyze(name,buf,onStep){
   await step(1,"Done","تم"); return A;
 }
 function T(A,name,status,detail){A.tests.push({name,status,detail});}
-function runTests(A){const d=A.data;
+function runTests(A){const d=A.data;if(A.bios)for(const w of A.bios.warnings||[])T(A,"BIOS structure","WARN",w);
   if(A.device){const D=A.device;T(A,"Firmware type",D.unknown?"WARN":"INFO",D.headline+" — "+D.confidence+" confidence"+(D.evidence.length?" ("+D.evidence.join("; ")+")":""));
     if(D.apple)T(A,"Apple Mac note","INFO",(D.headline.includes("T2")?"T2-era Mac: this 4–8 MB chip holds only the boot/NVRAM region — the main EFI lives on the T2's storage. You can view and edit NVRAM and the board identity (Fsys), but a full EFI rebuild and the Intel ME checks don't apply.":"Intel Mac EFI: you can split regions, edit the board identity (serial/MLB/MAC in Fsys/$SVS) and, where there's a descriptor, rebuild. The Intel ME is checked if present. A firmware password, if set, is a hash in $SVS and can't be read back from the dump."));}
   if(A.meFile)T(A,"Image size","INFO",human(A.size)+" — this is an ME region file, not a full chip read. Its size is the ME region itself, so the flash-chip-size check doesn't apply.");
@@ -781,8 +788,8 @@ function fwFile(f){return f.name.replace(/_(RGN|EXTR[-YN]*)$/,"_PRD_$1")+".bin";
 function fwBlockHtml(A){const p=rebuildPlan(A);const fw=p.fw;if(!fw)return "";
   let rb="<div class='card'><b>Exact firmware file</b>";
   const ex=fw.exact.filter(fw.skuOk),exOther=fw.exact.filter(f=>!fw.skuOk(f));
-  if(ex.length)rb+="<div style='margin-top:6px'><span class='badge PASS'>EXACT MATCH</span> Your version is in the repository:</div><ul>"+ex.map(f=>"<li><code class=mono>"+esc(fwFile(f))+"</code>"+(f.type==="RGN"?" <span class=sub>stock / clean (best)</span>":" <span class=sub>extracted from an OEM BIOS (configured)</span>")+"</li>").join("")+"</ul>";
-  if(!ex.length&&fw.nearest.length)rb+="<div style='margin-top:6px'><span class='badge WARN'>NEAREST VERSION</span> <b>"+esc(p.version)+" for this SKU isn't in the repository.</b> Closest builds of the same "+esc(fw.fam)+" "+esc(p.version.split(".").slice(0,2).join("."))+" line (a same-line update is normally safe; flashing it updates the ME):</div><ul>"+fw.nearest.map(f=>"<li><code class=mono>"+esc(fwFile(f))+"</code></li>").join("")+"</ul>";
+  if(ex.length)rb+="<div style='margin-top:6px'><span class='badge WARN'>UNVERIFIED CANDIDATE</span> Exact version and SKU hint; verify platform, security versions and layout before repair:</div><ul>"+ex.map(f=>"<li><code class=mono>"+esc(fwFile(f))+"</code>"+(f.type==="RGN"?" <span class=sub>stock / clean (best)</span>":" <span class=sub>extracted from an OEM BIOS (configured)</span>")+"</li>").join("")+"</ul>";
+  if(!ex.length&&fw.nearest.length)rb+="<div style='margin-top:6px'><span class='badge WARN'>NEAREST VERSION</span> <b>"+esc(p.version)+" for this SKU isn't in the repository.</b> Closest builds of the same "+esc(fw.fam)+" "+esc(p.version.split(".").slice(0,2).join("."))+" line (research only; donor compatibility is unverified):</div><ul>"+fw.nearest.map(f=>"<li><code class=mono>"+esc(fwFile(f))+"</code></li>").join("")+"</ul>";
   if(exOther.length)rb+="<div class=sub style='margin-top:4px'>Same version, other SKU (use only if ME Analyzer says your SKU is this one): "+exOther.map(f=>"<code class=mono>"+esc(fwFile(f))+"</code>").join(", ")+"</div>";
   if(!fw.exact.length&&!fw.nearest.length)rb+="<div class=sub style='margin-top:6px'>No "+esc(fw.fam)+" "+esc(p.version)+" files are listed in the repository index"+(fw.dbRev?" ("+esc(fw.dbRev)+")":"")+". Use the search links below.</div>";
   rb+="<div class=note>File names come from ME Analyzer's repository database "+esc(fw.dbRev||"")+". The archives on MEGA may be a revision behind the database, so if a file isn't in the archive, use source 4 or 5.</div></div>";
@@ -792,7 +799,7 @@ function rebuildPlan(A){const me=A.me;const out={links:[],steps:[],notes:[],vers
   const mj=me.version?me.version[0]:0;const short=me.versionStr!=="unknown"?me.versionStr.split(".").slice(0,2).join("."):"";
   const fam=mj>=11?"CSME":(A.me.family.includes("TXE")?"TXE":"ME");
   const fw=findFirmware(A);out.fw=fw;
-  const want=fw&&(fw.exact.find(fw.skuOk)||fw.nearest[0]||fw.exact[0]);const fname=want?fwFile(want):null;const ver=me.versionStr!=="unknown"?me.versionStr:short;
+  const candidates=fw?fw.exact.filter(f=>fw.skuOk(f)&&f.type==="RGN"):[];const want=candidates.length===1?candidates[0]:null;const fname=want?fwFile(want):null;out.file_name=fname;out.match_status=fname?"unverified_exact_candidate":"no_exact_candidate";out.compatibility_verified=false;const ver=me.versionStr!=="unknown"?me.versionStr:short;
   // download sources, most reliable first
   if(fw&&fw.archiveName)out.links.push(["1. Community repository — direct archive: "+fw.archiveName,fw.archiveUrl,"Open the archive (RAR5: 7-Zip or WinRAR) and take "+(fname||"the file for your version")+"."]);
   out.links.push([(fw&&fw.archiveName?"2":"1")+". Community repository — whole (CS)ME folder on MEGA",fw&&fw.fam.includes("TXE")?MEGA_TXE:MEGA_ME,"Same files, if the direct archive link changes. Pick the "+(fw&&fw.archiveName?fw.archiveName.replace(/ r\d+\.rar$/,""):fam+" "+short)+" archive."]);
@@ -808,7 +815,7 @@ function rebuildPlan(A){const me=A.me;const out={links:[],steps:[],notes:[],vers
     "3. Transplant it (Repair ▸ load donor) OR rebuild with Intel FIT: decompose, swap ME Region, re-compose.",
     "4. If the dump came from a running machine, clean the data (Repair ▸ Clean ME data, or the official guide).",
     "5. Verify (re-open here), then flash the ME region back (FPT: FPTW64.exe -me -f me.bin, or a programmer)."];
-  out.notes=["Use an RGN file of the SAME version and SKU — a wrong SKU can hang the ME."];
+  out.notes=["Use an RGN file of the SAME version and SKU. Size hints and exact filenames do not prove compatibility. Verify platform, security versions, layout and OEM configuration before repair."];
   if(mj>=12)out.notes.push("CSME 12+: the main firmware must be stitched with its IUPs (PMC/PCHC/PHY) before an FWUpdate. A FIT rebuild handles this.");
   const[,fr]=mfsState(A.data,me,A.meBase);if(fr&&fr>0.25)out.notes.push("This ME looks 'Initialized' (used). Clean the data before reusing on another board.");
   return out;}
@@ -890,8 +897,8 @@ function meSkuGuess(A){const me=A.me;if(!me||!me.version)return null;const mj=me
 function vcmp(a,b){for(let i=0;i<4;i++)if(a[i]!==b[i])return a[i]-b[i];return 0;}
 function findFirmware(A){const me=A.me;if(!me||!me.version)return null;const v=me.version,mj=v[0];
   const fam=/TXE/.test(me.family)?(mj>=3?"CSTXE":"TXE"):(mj>=11?"CSME":"ME");
-  const list=(ME_REPO_DB.fam[fam]||"").split("|").filter(Boolean).map(n=>{const p=n.split("_");return{name:n,ver:p[0].split(".").map(Number),sku:p.slice(1,-1).join("_"),type:p[p.length-1]};});
-  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||sku.loose)return true;const parts=f.sku.split("_");if(!(parts.includes(sku.token)||f.sku.startsWith(sku.token)))return false;
+  const list=(ME_REPO_DB.fam[fam]||"").split("|").filter(Boolean).map(n=>{const p=n.split("_");return{name:n,ver:p[0].split(".").map(Number),sku:p.slice(1,-1).join("_"),type:p[p.length-1]};}).filter(f=>f.ver.length===4&&f.ver.every(n=>Number.isInteger(n)&&n>=0&&n<=65535)&&["RGN","EXTR","EXTR-Y","EXTR-N"].includes(f.type));
+  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||!sku.token)return false;const parts=f.sku.split("_");if(!parts.includes(sku.token))return false;
     if(sku.plat&&(parts.includes("H")||parts.includes("LP"))&&!parts.includes(sku.plat))return false;return true;};
   const same=list.filter(f=>f.ver[0]===v[0]&&f.ver[1]===v[1]);
   const rank=f=>(f.type==="RGN"?0:1);

@@ -17,6 +17,7 @@ import re
 import os
 import sys
 import urllib.parse
+import hashlib
 
 REPO_FIRMWARE = ("https://winraid.level1techs.com/t/"
                  "intel-cs-me-cs-txe-cs-sps-gsc-pmc-pchc-phy-orom-firmware-repositories/30869")
@@ -87,16 +88,26 @@ def find_firmware(me):
     db = _db()
     items = []
     for n in (db["fam"].get(fam) or []):
+        if not isinstance(n, str):
+            continue
         p = n.split("_")
         try:
             ver = [int(x) for x in p[0].split(".")]
         except ValueError:
             continue
+        if len(ver) != 4 or any(x < 0 or x > 65535 for x in ver) or len(p) < 3 or p[-1] not in ("RGN", "EXTR", "EXTR-Y", "EXTR-N"):
+            continue
         items.append({"name": n, "ver": ver, "sku": "_".join(p[1:-1]), "type": p[-1]})
     tok, label = sku_token(me)
 
     def sku_ok(f):
-        return not tok or tok in f["sku"].split("_") or f["sku"].startswith(tok)
+        return bool(tok and tok in f["sku"].split("_"))
+
+    for item in items:
+        item["sku_hint_match"] = sku_ok(item)
+        # A size-derived hint never establishes donor compatibility.
+        item["compatibility_verified"] = False
+        item["hash_records"] = db.get("hashes", {}).get(fam + "/" + item["name"], [])
 
     same = [f for f in items if f["ver"][:2] == v[:2]]
     exact = sorted([f for f in same if f["ver"] == v], key=lambda f: (not sku_ok(f), f["type"] != "RGN"))
@@ -114,10 +125,22 @@ def find_firmware(me):
                 break
     key = None if "TXE" in fam else ("ME %d" % mj if mj <= 8 else ("ME %d.%d" % (mj, v[1]) if mj <= 10 else "CSME %d.%d" % (mj, v[1])))
     arch = ME_ARCHIVES.get(key) if key else None
-    return {"fam": fam, "sku": tok, "sku_label": label, "exact": exact, "nearest": nearest, "sku_ok": sku_ok,
+    return {"fam": fam, "sku": tok, "sku_label": label, "exact": exact, "nearest": nearest,
+            "sku_source": "size_hint" if tok else "unknown", "compatibility_verified": False,
             "archive_name": ("%s Repository %s.rar" % (key, arch[1])) if arch else None,
             "archive_url": (MEGA_ME + "/file/" + arch[0]) if arch else (MEGA_TXE if "TXE" in fam else MEGA_ME),
             "db_rev": db.get("rev", "")}
+
+
+def verify_candidate_bytes(candidate, data):
+    """Check downloaded bytes against indexed SHA-256; not a compatibility gate."""
+    digest = hashlib.sha256(data).hexdigest()
+    hashes = {r.get("digest", "").lower() for r in candidate.get("hash_records", [])
+              if r.get("algorithm") == "sha256" and
+              re.fullmatch(r"[0-9a-fA-F]{64}", r.get("digest", ""))}
+    return {"sha256": digest,
+            "hash_status": ("match" if digest in hashes else "mismatch") if hashes else "unavailable",
+            "compatibility_verified": False}
 
 
 def _search_url(terms):
@@ -166,7 +189,10 @@ def rebuild_plan(analysis):
     out["firmware"] = fw
     want = None
     if fw:
-        want = next((f for f in fw["exact"] if fw["sku_ok"](f)), None)
+        candidates = [f for f in fw["exact"] if f["sku_hint_match"] and f["type"] == "RGN"]
+        # Keep a unique stock filename as a research hint, never select among
+        # ambiguous H/LP variants or fall back to initialized extracted firmware.
+        want = candidates[0] if len(candidates) == 1 else None
     fname = fw_file(want["name"]) if want else None
     out["file_name"] = fname
     out["match_status"] = "unverified_exact_candidate" if fname else "no_exact_candidate"
@@ -224,14 +250,14 @@ def text_plan(analysis):
     if fw:
         L.append("")
         L.append("EXACT FIRMWARE FILE (ME Analyzer repository DB %s)" % fw["db_rev"])
-        ex = [f for f in fw["exact"] if fw["sku_ok"](f)]
+        ex = [f for f in fw["exact"] if f["sku_hint_match"]]
         for f in ex:
             L.append("  EXACT VERSION / SKU HINT  " + fw_file(f["name"]) + ("   (stock / clean, best)" if f["type"] == "RGN" else "   (extracted from an OEM BIOS)"))
         if not ex and fw["nearest"]:
             L.append("  Your exact build isn't in the repository. NEAREST builds of the same line:")
             for f in fw["nearest"]:
                 L.append("  NEAREST (research only)  " + fw_file(f["name"]))
-        other = [f for f in fw["exact"] if not fw["sku_ok"](f)]
+        other = [f for f in fw["exact"] if not f["sku_hint_match"]]
         if other:
             L.append("  Same version, other SKU: " + ", ".join(fw_file(f["name"]) for f in other))
         if not fw["exact"] and not fw["nearest"]:

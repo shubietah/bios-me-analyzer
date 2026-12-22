@@ -190,8 +190,35 @@ class Analysis:
                 self._add("Region overlap", "FAIL",
                           "%s ends 0x%X past start of %s 0x%X"
                           % (regs[i].name, regs[i].end, regs[i + 1].name, regs[i + 1].base))
+        comps = self.ifd.components() if hasattr(self.ifd, "components") else []
+        declared = sum(c for c in comps if c) if comps and all(comps) else None
+        chip1_only = bool(declared and len(comps) >= 2 and self.size >= comps[0]
+                          and self.size < declared and bytes(self.data[comps[0]:]).count(0xFF) == self.size - comps[0])
+        if comps and all(comps):
+            sizes = " + ".join(human(c) for c in comps)
+            if chip1_only:
+                extra = self.size - comps[0]
+                self._add("Flash chips", "WARN",
+                          "Descriptor declares %d chips (%s = %s). This file is %s, so it holds chip 1 only%s. "
+                          "Read chip 2 as well and join them in order (join-chips) before judging the BIOS or ME."
+                          % (len(comps), sizes, human(declared), human(self.size),
+                             (" plus %d trailing 0xFF bytes past the declared chip size (programmer padding?), which are kept as-is" % extra) if extra else ""))
+            elif declared != self.size:
+                tail = bytes(self.data[declared:]) if self.size > declared else b""
+                self._add("Flash chips", "WARN",
+                          "Descriptor declares %s = %d bytes, but the file is %d bytes%s. Chips joined with extra or "
+                          "missing bytes shift every region after the joint. Nothing is trimmed or padded automatically."
+                          % (sizes, declared, self.size,
+                             (" (the %d extra bytes at the end are all 0xFF)" % len(tail)) if tail and tail.count(0xFF) == len(tail) else ""))
+            elif len(comps) >= 2:
+                self._add("Flash chips", "INFO", "Descriptor declares %d chips (%s); file size matches the combined %s."
+                          % (len(comps), sizes, human(declared)))
         for r in regs:
             if r.end > self.size:
+                if chip1_only and r.end <= declared:
+                    self._add("Region bounds", "INFO",
+                              "%s ends at 0x%X, inside chip 2 (not in this file)" % (r.name, r.end))
+                    continue
                 self._add("Region bounds", "FAIL",
                           "%s limit 0x%X exceeds image size 0x%X - truncated dump"
                           % (r.name, r.end, self.size))

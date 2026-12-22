@@ -99,6 +99,21 @@ class BrowserValidation(unittest.TestCase):
             got = self.page.evaluate("([d, v]) => meFwSku(new Uint8Array(d), v)", [list(m), list(ver)])
             self.assertEqual((got["type"], got["plat"]), (man["sku_type"], plat), ver)
 
+    def test_two_chip_join_check_parity(self):
+        """Browser join check agrees with desktop check_layout (padding, order, short chip)."""
+        import test_multichip as tm
+        from biostool.multichip import check_layout
+        c1, c2 = tm.two_chip_board()
+        cases = [(c1, c2), (c1 + b"\xff" * 64, c2), (c1 + b"\x00" * 64, c2), (c1, c2[:-4096])]
+        for a, b in cases:
+            desk = check_layout([("u1", a), ("u2", b)])
+            web = self.page.evaluate("""([a, b]) => BP.joinCheck({name:'u1', d:new Uint8Array(a)}, {name:'u2', d:new Uint8Array(b)})""",
+                                     [list(a), list(b)])
+            self.assertEqual(web["ok"], desk["ok"])
+            self.assertEqual(bool(web["pad"]), bool(desk["padding"]) and all(
+                r.get("extra_all_ff") for r in desk["chips"] if r.get("extra")))
+        self.assertEqual(self.page.evaluate("d => BP.declaredSizes(new Uint8Array(d))", list(c1[:0x1000])), [0x200000, 0x400000])
+
     def test_no_browser_exceptions(self):
         self.assertEqual(self.errors, [])
 

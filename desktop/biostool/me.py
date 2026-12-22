@@ -319,6 +319,16 @@ class MeRegion:
         a, b = ranges[0]
         return False, "FPT 8-bit sum stored=0x%02X calc=0x%02X" % (stored, (stored - sum(d[a:b])) & 0xFF)
 
+    def entry_start(self, e):
+        """Offset of a $FPT partition inside the ME region.
+
+        Classic $FPT layouts (ME 2-11) count entry offsets from the start of the ME region.
+        In a CSME 12+ region with a CSE layout table the $FPT sits in the Data partition and
+        its entry offsets count from that partition (checked with UEFIExtract on a CSME 12
+        dump: MFS at region + 0x1000 + 0x5000).
+        """
+        return (self.fpt_off if self.layout_table else 0) + e.offset
+
     def fix_fpt_checksum(self, buf, region_base):
         """Recompute checksum in buf (full image bytearray). Returns description."""
         o = region_base + self.fpt_off

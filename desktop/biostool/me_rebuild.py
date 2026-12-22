@@ -166,9 +166,11 @@ def rebuild_plan(analysis):
     out["firmware"] = fw
     want = None
     if fw:
-        want = next((f for f in fw["exact"] if fw["sku_ok"](f)), None) or (fw["nearest"][0] if fw["nearest"] else (fw["exact"][0] if fw["exact"] else None))
+        want = next((f for f in fw["exact"] if fw["sku_ok"](f)), None)
     fname = fw_file(want["name"]) if want else None
     out["file_name"] = fname
+    out["match_status"] = "unverified_exact_candidate" if fname else "no_exact_candidate"
+    out["compatibility_verified"] = False
     links = []
     if fw and fw["archive_name"]:
         links.append(("1. Community repository - direct archive: " + fw["archive_name"], fw["archive_url"]))
@@ -194,7 +196,7 @@ def rebuild_plan(analysis):
         "(FPT: FPTW64.exe -me -f me.bin, or a programmer).",
     ]
     out["notes"] = [
-        "Use an RGN (Region) file of the SAME version and SKU. A wrong SKU can hang the ME.",
+        "Use an RGN (Region) file of the SAME version and SKU. A wrong SKU can hang the ME. Size-derived SKU hints are not compatibility proof. Nearest builds and other SKUs are research-only; verify platform, SKU, security versions and region layout before any repair.",
     ]
     if mj >= 12:
         out["notes"].append(
@@ -224,11 +226,11 @@ def text_plan(analysis):
         L.append("EXACT FIRMWARE FILE (ME Analyzer repository DB %s)" % fw["db_rev"])
         ex = [f for f in fw["exact"] if fw["sku_ok"](f)]
         for f in ex:
-            L.append("  EXACT MATCH  " + fw_file(f["name"]) + ("   (stock / clean, best)" if f["type"] == "RGN" else "   (extracted from an OEM BIOS)"))
+            L.append("  EXACT VERSION / SKU HINT  " + fw_file(f["name"]) + ("   (stock / clean, best)" if f["type"] == "RGN" else "   (extracted from an OEM BIOS)"))
         if not ex and fw["nearest"]:
             L.append("  Your exact build isn't in the repository. NEAREST builds of the same line:")
             for f in fw["nearest"]:
-                L.append("  NEAREST      " + fw_file(f["name"]))
+                L.append("  NEAREST (research only)  " + fw_file(f["name"]))
         other = [f for f in fw["exact"] if not fw["sku_ok"](f)]
         if other:
             L.append("  Same version, other SKU: " + ", ".join(fw_file(f["name"]) for f in other))

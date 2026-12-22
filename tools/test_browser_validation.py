@@ -17,6 +17,8 @@ from biostool.uefi import BiosRegion
 import test_me_matching
 import test_nvram_vss as vss
 import test_ec
+import test_identity as tid
+from biostool import identity as identmod
 from biostool import ec as ecmod
 
 
@@ -108,6 +110,20 @@ class BrowserValidation(unittest.TestCase):
             self.assertEqual(browser, {"level": desktop["level"], "fam": desktop["family"],
                                        "conf": desktop["confidence"],
                                        "keys": ["%d:%s" % (l, k) for l, k, _ in desktop["reasons"]]})
+
+    def test_identity_parity(self):
+        dell = b"NVAR\x15\x00\xff\xff\xff\x83\x05ServiceTag\x00" + b"7ZX42K1" + b"NVAR"
+        cases = [tid.image(tid.smbios1(), tid.smbios2()), tid.image(tid.smbios1(serial=b"To Be Filled By O.E.M.")),
+                 tid.image(b"$DMI" + b"\x00" * 12 + tid.smbios1(serial=b"DMI777")), tid.image(dell, brand=b"Dell Inc"),
+                 tid.image(b"\x00CND1234ABC\x00", brand=b"HP Inc"),
+                 tid.image(tid.fsys([(b"ssn", b"C02XL0EXAMPL"), (b"MAC", bytes.fromhex("a4b1c2d3e4f5"))]))]
+        for data in cases:
+            desktop, _ = identmod.identity_fields(data)
+            browser = self.page.evaluate("""async d => { const A = await analyze('id.bin', new Uint8Array(d).buffer);
+              return identityFields(A, A.data).filter(f => f.group !== 'Windows')
+                .map(f => [f.group, f.name, f.text, f.off, f.len, f.where, !!f.ph]); }""", list(data))
+            self.assertEqual(browser, [[f["group"], f["name"], f["text"], f["off"], f["len"], f["where"], bool(f.get("ph"))]
+                                       for f in desktop])
 
     def test_truncated_fpt(self):
         result = self.page.evaluate("""() => {

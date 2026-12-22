@@ -55,6 +55,22 @@ def cmd_rebuild(a):
     return 0
 
 
+def cmd_check_me_file(a):
+    """Judge downloaded ME files for a board by the firmware inside them (read-only)."""
+    from . import me_rebuild
+    an = Analysis(a.dump, open(a.dump, "rb").read())
+    worst = 0
+    for path in a.files:
+        r = me_rebuild.check_candidate(an, os.path.basename(path), open(path, "rb").read())
+        print("%s  %s" % ("FITS     " if r["ok"] else "NOT RIGHT", os.path.basename(path)))
+        for n in r["notes"]:
+            print("    - " + n)
+        print("    sha256 " + r["sha256"])
+        worst = max(worst, 0 if r["ok"] else 1)
+    print("A file that fits is a candidate, not a proven match: keep the original dump and verify after flashing.")
+    return worst
+
+
 def cmd_batch(a):
     import glob
     exts = ("*.bin", "*.rom", "*.fd", "*.cap", "*.scap")
@@ -255,6 +271,11 @@ def build_parser():
     s = sub.add_parser("rebuild", help="show where to download the matching ME file + rebuild steps")
     s.add_argument("image")
     s.set_defaults(func=cmd_rebuild)
+
+    s = sub.add_parser("check-me-file", help="check downloaded ME files for a dump by the firmware inside them")
+    s.add_argument("dump")
+    s.add_argument("files", nargs="+")
+    s.set_defaults(func=cmd_check_me_file)
 
     s = sub.add_parser("batch", help="scan a folder of dumps, one line each")
     s.add_argument("folder")

@@ -1354,25 +1354,36 @@ window.rebuildImage=async function(){const d=WORK.data.slice();const A=CUR;const
 
 // ---------- "which of my firmware files is right?" ----------
 let CANDS=[];
-function fileSku(name,m){if(/_5MB_/i.test(name))return "5MB";if(/_1\.5MB_/i.test(name))return "1.5MB";const t=(name.match(/_(CON|COR|SLM)_/i)||[])[1];if(t)return t.toUpperCase();
-  if(m&&m.version&&m.version[0]>=6&&m.version[0]<=10)return (m.fwEnd||0)>0x280000?"5MB":"1.5MB";return null;}
+// SKU named in a downloaded file's name (ME Analyzer repository naming). Only used to point out a
+// file name that disagrees with the firmware inside it; the SKU itself is read from the bytes.
+function fileSku(name){if(/_5MB_MB_/i.test(name))return "5MB_MB";if(/_5MB_DT_/i.test(name))return "5MB_DT";if(/_5MB_/i.test(name))return "5MB";if(/_1\.5MB_/i.test(name))return "1.5MB";const t=(name.match(/_(CON|COR|SLM)_/i)||[])[1];return t?t.toUpperCase():null;}
+// SKU (and H/LP platform on CSME 11+) read from the candidate file's own firmware.
+function candidateSku(data,m){if(!m||!m.version||/TXE/i.test(m.family||""))return null;const mj=m.version[0];
+  if(mj>=11){const f=meFwSku(data,m.version);return f?{token:f.type,plat:f.plat,src:"FTPR manifest extension 0x0C"}:null;}
+  const p=mePreCseSku(data,mj);return p&&p.token?{token:p.token,plat:null,src:"$SKU record "+p.raw}:null;}
 function checkCandidate(A,name,nb){const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const size=r?r.size:(A.me?A.size:0);
-  let m=parseME(nb);let data=nb;
-  if(!m.version&&nb.length>0x1000){const B={data:nb,ifd:parseIFD(nb)};const rr=B.ifd.valid?ifdRegion(B.ifd,"ME"):null;if(rr){data=nb.slice(rr.base,rr.end);m=parseME(data);}}
+  // A full SPI image: judge only its ME region.
+  let data=nb;if(nb.length>0x1000){const fi=parseIFD(nb);const rr=fi.valid?ifdRegion(fi,"ME"):null;if(rr&&rr.end<=nb.length)data=nb.slice(rr.base,rr.end);}
+  const m=parseME(data);
   let last=data.length;while(last>0&&data[last-1]===0xFF)last--;const need=Math.max(last,m.fwEnd||0);
-  const a=A.me,sa=meSkuGuess(A);let fs=fileSku(name,m),fp=null;const fwc=(m.version&&m.version[0]>=11)?meFwSku(data):null;if(fwc){fs=fwc.type;fp=fwc.plat;}const notes=[];let ok=true;
+  // The file is judged by the firmware inside it, never by its name or size.
+  const a=A.me,sa=meSkuGuess(A),fsk=candidateSku(data,m),named=fileSku(name);const notes=[];let ok=true;
   if(!m.version){ok=false;notes.push("No ME firmware found in this file.");}
   else if(a&&a.version&&m.version[0]!==a.version[0]){ok=false;notes.push("Wrong generation: the file is "+m.family+", the board runs "+a.family+".");}
   else if(a&&a.version&&(m.version[1]!==a.version[1]))notes.push("Different minor line ("+m.versionStr+" vs "+a.versionStr+"); usually wrong for this chipset.");
   else if(a&&a.versionStr===m.versionStr)notes.push("Same version as the board ("+m.versionStr+").");
   else if(m.version)notes.push("Same line, different build ("+m.versionStr+" vs the board's "+(a?a.versionStr:"?")+"). Flashing it updates the ME.");
-  if(sa&&fs&&sa.token!==fs){ok=false;notes.push("SKU mismatch: the file is "+(SKU_NAME[fs]||fs)+", this board's ME is "+sa.label+" ("+sa.why+").");}
-  else if(sa&&fp&&sa.plat&&sa.plat!==fp){ok=false;notes.push("Platform mismatch: the file is built for PCH-"+fp+", this board is PCH-"+sa.plat+".");}
-  else if(sa&&fs)notes.push("SKU matches ("+skuLabel(fs,fp)+").");
+  if(m.version){
+    if(fsk&&named&&named.split("_")[0]!==fsk.token.split("_")[0])notes.push("The file name says "+(SKU_NAME[named]||named)+", but the firmware inside is "+skuLabel(fsk.token,fsk.plat)+". Going by the firmware.");
+    if(!sa||!sa.token){ok=false;notes.push("This board's SKU could not be read from the dump ("+(sa?sa.why:"no ME")+"), so no file can be confirmed. Check it with ME Analyzer.");}
+    else if(!fsk){ok=false;notes.push("The SKU could not be read from this file's firmware, so it can't be confirmed for this board.");}
+    else if(sa.token!==fsk.token){ok=false;notes.push("SKU mismatch: the file is "+skuLabel(fsk.token,fsk.plat)+", this board's ME is "+sa.label+" ("+sa.why+").");}
+    else if(sa.plat&&fsk.plat!==sa.plat){ok=false;notes.push("Platform mismatch: the file is built for "+(fsk.plat?"PCH-"+fsk.plat:"an unrecorded platform")+", this board is PCH-"+sa.plat+".");}
+    else notes.push("SKU matches ("+skuLabel(fsk.token,fsk.plat)+", read from the file's "+fsk.src+").");}
   if(size){if(need>size){ok=false;notes.push("Too big: "+human(need)+" of data for a "+human(size)+" region.");}
     else if(data.length>size)notes.push("Fits after trimming "+human(data.length-size)+" of empty padding (done automatically).");
     else notes.push("Fits the "+human(size)+" region"+(data.length<size?" (the rest is padded with FF)":"")+".");}
-  return{name,ok,notes,m,data};}
+  return{name,ok,notes,m,data,sku:fsk};}
 window.pickCandidates=function(){const inp=document.createElement("input");inp.type="file";inp.multiple=true;
   inp.onchange=async e=>{CANDS=[];for(const f of e.target.files){CANDS.push(checkCandidate(CUR,f.name,new Uint8Array(await f.arrayBuffer())));}
     const best=CANDS.filter(c=>c.ok);let h="";

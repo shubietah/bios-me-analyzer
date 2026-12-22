@@ -282,3 +282,98 @@ def text_plan(analysis):
         for n in p["notes"]:
             L.append("  - " + n)
     return "\n".join(L)
+
+
+SKU_NAMES = {"COR": "Corporate (COR)", "CON": "Consumer (CON)", "SLM": "Slim (SLM)", "1.5MB": "1.5MB (Consumer)",
+             "5MB": "5MB (Corporate / AMT)", "5MB_MB": "5MB Mobile (AMT)", "5MB_DT": "5MB Desktop (AMT)"}
+
+
+def name_sku(name):
+    """SKU named in a downloaded file's name (ME Analyzer repository naming). Used only to point
+    out a name that disagrees with the firmware inside; the SKU itself is read from the bytes."""
+    for pat, tok in ((r"_5MB_MB_", "5MB_MB"), (r"_5MB_DT_", "5MB_DT"), (r"_5MB_", "5MB"), (r"_1\.5MB_", "1.5MB")):
+        if re.search(pat, name, re.I):
+            return tok
+    m = re.search(r"_(CON|COR|SLM)_", name, re.I)
+    return m.group(1).upper() if m else None
+
+
+def _sku_label(token, plat):
+    return SKU_NAMES.get(token, token) + (", %s platform" % plat if plat else "")
+
+
+def check_candidate(analysis, name, data):
+    """Judge a downloaded ME file for this board by the firmware inside it (never by its name
+    or size), with the same rules as the browser's checkCandidate(). Returns a dict with ok,
+    notes, the ME region bytes to use and the SKU read from the file. Not a compatibility
+    proof: a matching file is still a candidate, and the board's own dump stays the reference."""
+    from .me import MeRegion
+    from .ifd import FlashDescriptor
+    from .util import human
+    data = bytes(data)
+    ifd = analysis.ifd if analysis.ifd is not None and analysis.ifd.valid else None
+    region = ifd.region("ME") if ifd else None
+    size = region.size if region else (len(analysis.data) if analysis.me else 0)
+    if len(data) > 0x1000:
+        # a full SPI image: judge only its ME region
+        f = FlashDescriptor(data)
+        rr = f.region("ME") if f.valid else None
+        if rr and rr.end <= len(data):
+            data = data[rr.base:rr.end]
+    cand = MeRegion(data)
+    need = max(len(data.rstrip(b"\xff")), cand.fw_end or 0)
+    board = analysis.me
+    notes, ok = [], True
+    ci = cand.sku_info if cand.version else {}
+    fsk = None
+    if cand.version and ci.get("type") and "TXE" not in cand.family:
+        fsk = {"token": ci["type"], "plat": ci.get("platform"), "src": ci.get("source") or "firmware"}
+        if cand.version[0] <= 10 and not ci.get("token"):
+            fsk = None
+    bi = board.sku_info if board and board.version else {}
+    btok = bi.get("type") if bi.get("token") else None
+    named = name_sku(name)
+    if not cand.version:
+        ok = False
+        notes.append("No ME firmware found in this file.")
+    elif board and board.version and cand.version[0] != board.version[0]:
+        ok = False
+        notes.append("Wrong generation: the file is %s, the board runs %s." % (cand.family, board.family))
+    elif board and board.version and cand.version[1] != board.version[1]:
+        notes.append("Different minor line (%s vs %s); usually wrong for this chipset." % (cand.version_str, board.version_str))
+    elif board and board.version_str == cand.version_str:
+        notes.append("Same version as the board (%s)." % cand.version_str)
+    else:
+        notes.append("Same line, different build (%s vs the board's %s). Flashing it updates the ME."
+                     % (cand.version_str, board.version_str if board else "?"))
+    if cand.version:
+        if fsk and named and named.split("_")[0] != fsk["token"].split("_")[0]:
+            notes.append("The file name says %s, but the firmware inside is %s. Going by the firmware."
+                         % (SKU_NAMES.get(named, named), _sku_label(fsk["token"], fsk["plat"])))
+        if not btok:
+            ok = False
+            notes.append("This board's SKU could not be read from the dump, so no file can be confirmed. "
+                         "Check it with ME Analyzer.")
+        elif not fsk:
+            ok = False
+            notes.append("The SKU could not be read from this file's firmware, so it can't be confirmed for this board.")
+        elif btok != fsk["token"]:
+            ok = False
+            notes.append("SKU mismatch: the file is %s, this board's ME is %s." % (_sku_label(fsk["token"], fsk["plat"]),
+                                                                                  bi.get("label") or btok))
+        elif bi.get("platform") and fsk["plat"] != bi.get("platform"):
+            ok = False
+            notes.append("Platform mismatch: the file is built for %s, this board is PCH-%s."
+                         % ("PCH-" + fsk["plat"] if fsk["plat"] else "an unrecorded platform", bi["platform"]))
+        else:
+            notes.append("SKU matches (%s, read from the file's %s)." % (_sku_label(fsk["token"], fsk["plat"]), fsk["src"]))
+    if size:
+        if need > size:
+            ok = False
+            notes.append("Too big: %s of data for a %s region." % (human(need), human(size)))
+        elif len(data) > size:
+            notes.append("Fits after trimming %s of empty padding." % human(len(data) - size))
+        else:
+            notes.append("Fits the %s region%s." % (human(size), " (the rest is padded with FF)" if len(data) < size else ""))
+    return {"name": name, "ok": ok, "notes": notes, "data": data, "sku": fsk,
+            "sha256": hashlib.sha256(data).hexdigest(), "compatibility_verified": False}

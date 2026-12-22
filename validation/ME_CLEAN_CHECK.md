@@ -42,6 +42,13 @@ The analyzer's results on the corpus are unchanged, and the original dumps are u
 - `desktop/test_me_clean.py`: 4 new tests on a synthetic IFWI 1.6 region (entry offset, MFS-only change, CSME 11+ FIT warning, me_cleaner refusal).
 - All other desktop tests and the self-test pass.
 
-## Follow-up
+## Web partition map (follow-up, branch `fix/web-ifwi-partition-base`)
 
-The web doesn't parse the CSE layout table. Its "ME data state" line reads the MFS range 0x1000 off on CSME 12+ dumps. This is a display only (no writes), to be fixed in the parity milestone.
+- **Before.** The web didn't parse the CSE layout table, so on CSME 12+ it counted $FPT entry offsets from the region start. That affected its "ME data state" line, its ME partition bounds check, and the "ME ▸ partition" ranges used to extract or replace a single partition.
+- **Now.** `cseLayoutTable()` uses the same structural test as the desktop (BPDT at Boot Partition 1, 0xFF padding), and on a match the entry offsets are stored relative to the ME region; `rawOffset` keeps the table value.
+- **Names.** In both engines, an entry whose name isn't text (one ME 8 partition) shows as hex (`E0150020`), the same as UEFIExtract.
+- **Results.**
+  - Desktop and web give the same partition names, offsets and lengths on all 12 Intel dumps.
+  - On the HP 250 G7 the web's ME data state reads "likely Initialized", matching ME Analyzer's "Initialized".
+  - No other web result changed on the 20 BIOS dumps.
+  - New browser test on a synthetic IFWI 1.6 region.

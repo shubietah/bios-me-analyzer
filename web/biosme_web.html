@@ -939,11 +939,23 @@ function parseME(d){
       else m.errors.push("$FPT partition table not found — the ME region may be corrupted, or this isn't a standard Intel ME region.");
       return m;}}
   m.layout="FPT"; parseFPT(d,m);
+  // CSME 12+ region with a CSE layout table: the $FPT sits in the Data partition and its entry offsets
+  // count from that partition (checked with UEFIExtract on a real CSME 12 dump), so store them relative
+  // to the ME region like every other offset here. rawOffset keeps the value from the table.
+  {const lt=cseLayoutTable(d);if(lt&&lt.data===m.fptOff){m.layoutTable=lt;for(const e of m.entries){e.rawOffset=e.offset;e.offset+=m.fptOff;}}}
   const ftpr=m.entries.find(e=>e.name==="FTPR"&&e.valid);
   if(ftpr&&ftpr.offset+ftpr.length<=d.length){findMN2(d,ftpr.offset,ftpr.offset+ftpr.length,m);}
   else findMN2(d,0,Math.min(d.length,0x200000),m);
   classify(m); sanity(d,m); return m;
 }
+// CSE layout table at the start of a CSME 12+ ME region (IFWI 1.6: pointers at 0x10, 1.7: at 0x18). It has no
+// signature, so it is accepted only when Boot Partition 1 starts with a BPDT and the rest of the first 4 KB is
+// 0xFF padding (same test as the desktop and ME Analyzer).
+function cseLayoutTable(d){if(d.length<0x1000)return null;
+  for(const[ver,ptr,hl] of [["1.6",0x10,0x48],["1.7",0x18,0x58]]){let pad=true;for(let i=hl;i<0x1000;i++)if(d[i]!==0xFF){pad=false;break;}if(!pad)continue;
+    const data=u32(d,ptr),bp1=u32(d,ptr+8);if(!bp1||bp1+4>d.length)continue;const sig=u32(d,bp1);if(sig!==0x000055AA&&sig!==0x00AA55AA)continue;
+    return{version:ver,data};}
+  return null;}
 function parseFPT(d,m){const o=m.fptOff;if(o+0x20>d.length){m.errors.push("Truncated FPT header");m.fptBroken=true;m.num=0;return;}m.num=u32(d,o+4);m.hver=u8(d,o+8);m.hlen=u8(d,o+10)||0x20;
   if(m.num>64||m.num===0){m.errors.push("FPT header is damaged (claims "+m.num+" partitions) — the ME partition table can't be read");m.fptBroken=true;m.num=0;return;}
   // The partition entries follow the 0x20-byte $FPT header. ME 2-11 images usually store HeaderLength=0x30
@@ -954,7 +966,9 @@ function parseFPT(d,m){const o=m.fptOff;if(o+0x20>d.length){m.errors.push("Trunc
   if(best<Math.ceil(m.num/2)){m.errors.push("FPT partition entries are unreadable (only "+Math.max(best,0)+" of "+m.num+" names look valid) — ME partition table damaged");m.fptBroken=true;}
   m.entryBase=base;
   for(let i=0;i<m.num;i++){const e=base+i*0x20;if(e+0x20>d.length){m.errors.push("FPT entries run past end of region");break;}
-    const name=ascii(d,e,4).replace(/\0+$/,"");const off=u32(d,e+8),ln=u32(d,e+12),flags=u32(d,e+0x1C);
+    // Some ME 8 tables hold an entry whose name is not text: show its bytes in hex, as UEFIExtract does.
+    const nb=[d[e],d[e+1],d[e+2],d[e+3]];let txt=true,z=false;for(const c of nb){if(c===0)z=true;else if(z||c<0x20||c>0x7E)txt=false;}
+    const name=txt?ascii(d,e,4).replace(/\0+$/,""):nb.map(x=>x.toString(16).padStart(2,"0").toUpperCase()).join("");const off=u32(d,e+8),ln=u32(d,e+12),flags=u32(d,e+0x1C);
     const valid=((flags>>>24)&0xFF)!==0xFF&&off!==0&&off!==0xFFFFFFFF&&ln!==0&&ln!==0xFFFFFFFF;
     const kind=CODE_PARTS.has(name)?"code":((flags&0x7F)===0?"code":"data");
     m.entries.push({name,off:e,offset:off,length:ln,flags,valid,kind,desc:PART_DESC[name]||""});}

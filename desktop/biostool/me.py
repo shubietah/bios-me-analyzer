@@ -282,7 +282,10 @@ class MeRegion:
             if e + 0x20 > len(d):
                 self.errors.append("FPT entries run past end of region")
                 break
-            name = bytes(d[e:e + 4]).rstrip(b"\x00").decode("ascii", "replace")
+            raw_name = bytes(d[e:e + 4])
+            # Some ME 8 tables hold an entry whose name is not text; show its bytes in hex, as UEFIExtract does.
+            name = (raw_name.rstrip(b"\x00").decode("ascii") if re.fullmatch(rb"[\x20-\x7e]*\x00*", raw_name)
+                    else raw_name.hex().upper())
             owner = bytes(d[e + 4:e + 8]).rstrip(b"\x00\xff").decode("ascii", "replace")
             off = u32(d, e + 8)
             ln = u32(d, e + 12)

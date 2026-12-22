@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "desktop"))
 from test_firmware_validation import volume
 from biostool.uefi import BiosRegion
 import test_me_matching
+import test_nvram_vss as vss
 
 
 class BrowserValidation(unittest.TestCase):
@@ -68,6 +69,26 @@ class BrowserValidation(unittest.TestCase):
             desktop = test_me_matching.MatchingTests().plan(names)
             for key in result:
                 self.assertEqual(result[key], desktop[key], (names, key))
+
+    def test_nvram_vss_parity(self):
+        cases = [
+            vss.image(vss.store(vss.std_var("Lang", b"eng") + vss.std_var("Timeout", b"\x05\x00"),
+                                size=0xFFFFFFFF))[0],
+            vss.image(vss.store(b"", size=0xFFFFFFFF))[0],
+            vss.image(b"$VSS" + bytes.fromhex("75108078085a750a807809fe750433c040c383f9"))[0],
+            vss.image(vss.store(vss.std_var("Lang", b"eng"), size=0x7FFFFFF0))[0],
+            vss.image(vss.store(vss.auth_var("PK", b"\x01" * 9) + vss.apple_var("boot-args", b"-v")
+                                + vss.intel_var("Setup", b"\x00" * 6) + vss.std_var("Lang", b"eng")))[0],
+            vss.image(vss.store(vss.std_var("Lang", b"eng") + b"\x00\x11" + vss.std_var("Hidden", b"x")))[0],
+        ]
+        for data in cases:
+            desktop = BiosRegion(data, 0x1000)
+            browser = self.page.evaluate("d => scanBios(new Uint8Array(d), 0x1000)",
+                                         list(b"\xff" * 0x1000 + bytes(data)))
+            self.assertEqual([(v["name"], v["offset"], v["dataOff"], v["dataLen"]) for v in browser["variables"]],
+                             [(v.name, v.offset, v.data_off, v.data_len) for v in desktop.variables])
+            self.assertEqual([[f, o, z] for f, o, z in desktop.nvram_stores], browser["stores"])
+            self.assertEqual(browser["warnings"], desktop.warnings)
 
     def test_truncated_fpt(self):
         result = self.page.evaluate("""() => {

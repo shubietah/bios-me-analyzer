@@ -3,6 +3,7 @@ import struct
 from .util import u8, u16, u32, u64, guid_str, printable_strings, fill_ratio
 
 EFI_FV_SIG = b"_FVH"  # at offset 0x28 of a firmware volume header
+VSS_UNWRITTEN_SIZE = 0xFFFFFFFF
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 
 # Well-known firmware-volume / filesystem GUIDs
@@ -97,9 +98,9 @@ class BiosRegion:
                     attr = u32(d, off + 0x2C)
                     hlen = u16(d, off + 0x30)
                     if fvlen < 0x38 or fvlen > n - off:
-                        self.warnings.append("FV at 0x%X has invalid/truncated length 0x%X" % (off, fvlen))
+                        self.warnings.append("FV at 0x%X has invalid/truncated length 0x%X" % (self.base + off, fvlen))
                     elif hlen < 0x38 or hlen % 2 or hlen > fvlen:
-                        self.warnings.append("FV at 0x%X has invalid header length 0x%X" % (off, hlen))
+                        self.warnings.append("FV at 0x%X has invalid header length 0x%X" % (self.base + off, hlen))
                     else:
                         erase = 0xFF if (attr & 0x800) else 0x00
                         volume = FirmwareVolume(off, fvlen, guid, attr, rev, erase)
@@ -107,7 +108,7 @@ class BiosRegion:
                         volume.checksum_ok = sum(struct.unpack_from("<%dH" % (hlen // 2), d, off)) & 0xFFFF == 0
                         self.volumes.append(volume)
                         if not volume.checksum_ok:
-                            self.warnings.append("FV at 0x%X header checksum mismatch" % off)
+                            self.warnings.append("FV at 0x%X header checksum mismatch" % (self.base + off))
                         if fvlen >= step and (fvlen % step == 0):
                             off += fvlen
                             continue
@@ -151,11 +152,27 @@ class BiosRegion:
                 if i < 0:
                     break
                 size = u32(d, i + 4) if i + 8 <= len(d) else 0
-                if 0x10 <= size <= len(d) - i:
+                body = i + 0x10
+                # The signature alone also turns up in driver code and data. A store has a
+                # variable (StartId 0x55AA) right behind its 16-byte header, or nothing
+                # (erased 0xFF) in an unused store.
+                has_var = body + 2 <= len(d) and u16(d, body) == 0x55AA
+                blank = body + 2 <= len(d) and d[body:body + 2] == b"\xff\xff"
+                if size == VSS_UNWRITTEN_SIZE:
+                    # Some firmware (seen on HP/Insyde) never writes the store size: the
+                    # store runs from its header to the end of its last variable.
+                    if has_var:
+                        end = self._parse_vss(i, len(d) - i, fmt)
+                        self.nvram_stores.append((fmt, i, end - i))
+                    elif not blank and body < len(d):
+                        self.warnings.append("%s store at 0x%X has no size and no variables"
+                                             % (fmt, self.base + i))
+                elif 0x10 <= size <= len(d) - i:
                     self.nvram_stores.append((fmt, i, size))
                     self._parse_vss(i, size, fmt)
-                else:
-                    self.warnings.append("%s store at 0x%X has invalid/truncated size" % (fmt, i))
+                elif has_var:
+                    self.warnings.append("%s store at 0x%X has invalid/truncated size 0x%X"
+                                         % (fmt, self.base + i, size))
                 pos = i + 4
         # NVAR store (AMI)
         self._scan_nvar(d)
@@ -178,42 +195,77 @@ class BiosRegion:
                 pos = i + 4
 
     def _parse_vss(self, store_off, store_size, fmt):
+        """Parse the variables of one store; returns the offset where parsing stopped.
+
+        Variable headers (all start with StartId 0x55AA, State, Reserved, Attributes):
+          standard 0x20 bytes: NameSize @+8, DataSize @+0xC, GUID @+0x10
+          Apple    0x24 bytes: standard + DataCrc32 (Attributes bit 31)
+          auth     0x3C bytes: MonotonicCount, EFI_TIME, PubKeyIndex, NameSize @+0x24,
+                   DataSize @+0x28, GUID @+0x2C (auth/append attributes, or the
+                   standard size fields read as 0 / never written)
+          Intel    0x1C bytes: TotalSize @+8, GUID @+0xC, NUL-terminated name, data
+                   (State 0xFC/0xF8, VSS stores only)
+        Variables follow each other directly; VSS2 stores may align them to 4 bytes.
+        Parsing stops at the first offset that does not hold a variable.
+        """
         d = self.data
         off = store_off + 0x10
         end = min(store_off + store_size, len(d))
+
+        def var_at(o):
+            return o + 0x1C <= end and u16(d, o) == 0x55AA
+
         guard = 0
-        while off + 0x20 < end and guard < 20000:
+        while var_at(off) and guard < 20000:
             guard += 1
-            # VSS variable StartId = 0x55AA (stored little-endian as AA 55)
-            if d[off] != 0xAA:
-                if u16(d, off) == 0xFFFF or d[off] == 0xFF:
-                    break
-                off += 1
-                continue
-            if u16(d, off) != 0x55AA:
-                off += 1
-                continue
             state = d[off + 2]
             attr = u32(d, off + 4)
-            namelen = u32(d, off + 8)
-            datalen = u32(d, off + 12)
-            if namelen > 1024 or datalen > store_size or namelen == 0:
-                off += 1
-                continue
-            guid = guid_str(d, off + 16)
-            name_off = off + 0x20
-            if namelen % 2 or name_off + namelen + datalen > end:
-                self.warnings.append("%s variable at 0x%X exceeds its store" % (fmt, off))
-                break
+            if fmt == "VSS" and state in (0xFC, 0xF8):
+                total = u32(d, off + 8)
+                if total < 0x1C or off + total > end:
+                    self.warnings.append("%s variable at 0x%X exceeds its store" % (fmt, self.base + off))
+                    break
+                guid = guid_str(d, off + 0x0C)
+                name_off = off + 0x1C
+                nend = name_off
+                while nend + 1 < off + total and u16(d, nend) != 0:
+                    nend += 2
+                namelen = min(nend + 2, off + total) - name_off
+                datalen = total - 0x1C - namelen
+                hdr = 0x1C
+            else:
+                namelen = u32(d, off + 8)
+                datalen = u32(d, off + 12)
+                unwritten = namelen == 0xFFFFFFFF and datalen == 0xFFFFFFFF
+                if (attr & 0x70) or namelen == 0 or datalen == 0 or unwritten:
+                    if off + 0x3C > end:
+                        break
+                    hdr = 0x3C
+                    namelen = u32(d, off + 0x24)
+                    datalen = u32(d, off + 0x28)
+                    guid = guid_str(d, off + 0x2C)
+                elif attr & 0x80000000:
+                    hdr = 0x24
+                    guid = guid_str(d, off + 0x10)
+                else:
+                    hdr = 0x20
+                    guid = guid_str(d, off + 0x10)
+                name_off = off + hdr
+                if namelen % 2 or name_off + namelen + datalen > end:
+                    self.warnings.append("%s variable at 0x%X exceeds its store" % (fmt, self.base + off))
+                    break
             try:
-                name = d[name_off:name_off + namelen - 2].decode("utf-16-le", "replace").rstrip("\x00")
+                name = d[name_off:name_off + namelen].decode("utf-16-le", "replace").split("\x00")[0]
             except Exception:
                 name = ""
             data_off = name_off + namelen
-            self.variables.append(NvramVariable(name, guid, off, 0x20 + namelen + datalen,
+            self.variables.append(NvramVariable(name, guid, off, hdr + namelen + datalen,
                                                 state, fmt, data_off, datalen))
-            off = data_off + datalen
-            off = (off + 3) & ~3
+            nxt = data_off + datalen
+            if not var_at(nxt) and var_at((nxt + 3) & ~3):
+                nxt = (nxt + 3) & ~3
+            off = nxt
+        return min(off, end)
 
     def _scan_nvar(self, d):
         pos = 0

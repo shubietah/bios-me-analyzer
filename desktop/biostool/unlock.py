@@ -24,7 +24,9 @@ PASSWORD_VAR_HINTS = ("password", "pwd", "svp", "supervisor", "adminpw", "userpw
                       "oemdefaultpwd", "systemlock", "userpassword", "adminpassword")
 
 # Insyde H2O: password material often lives in SystemLockVariable / a Setup var.
-INSYDE_VAR_HINTS = ("systemlockvariable", "insydepassword", "setuppassword", "custom", "$hvr")
+# Matched as substrings, so keep them specific: "custom" alone matched Secure Boot and
+# language variables (Custom, CustomPlatformLang, MeSetupStorageCustom) on real HP/Insyde dumps.
+INSYDE_VAR_HINTS = ("systemlockvariable", "insydepassword", "setuppassword", "$hvr")
 # Phoenix stores passwords in EVSA/GVRS variable stores.
 PHOENIX_HINTS = ("gvrs", "svrs", "evsa")
 
@@ -74,6 +76,8 @@ def scan_passwords(image, bios_region=None, me_region=None, vendor="unknown"):
     # ---- AMI Aptio ----
     if bios_region is not None:
         for v in bios_region.variables:
+            if not v.active:
+                continue  # deleted or half-written copy; the live one is listed separately
             nm = (v.name or "").lower()
             if v.guid == AMITSE_GUID or any(h in nm for h in ("amitsesetup",)):
                 findings.append(Finding(
@@ -109,17 +113,20 @@ def scan_passwords(image, bios_region=None, me_region=None, vendor="unknown"):
 
     # ---- Insyde H2O ----
     if bios_region is not None and bios_region.vendor == "Insyde H2O":
+        named = {f.offset for f in findings}
         for v in bios_region.variables:
             nm = (v.name or "").lower()
+            if not v.active or v.offset in named:
+                continue
             if any(h in nm for h in INSYDE_VAR_HINTS) or "password" in nm:
                 findings.append(Finding(
                     "Insyde H2O", "NVRAM var '%s'" % v.name, v.offset, v.size,
-                    "Insyde H2O password/lock variable. Clearing it removes the stored password on "
-                    "many models. Some Insyde BIOSes also accept a generic master password; the "
-                    "cleaner route is editing vars via Insyde H2OUVE.",
+                    "Variable name matches an Insyde H2O password/lock name. The name alone does "
+                    "not prove a password structure, so it is not cleared automatically: check it "
+                    "by hand (or with Insyde H2OUVE) before clearing.",
                     _make_null_action(v.data_off or v.offset,
                                       (v.data_off + v.data_len) if v.data_off else v.offset + v.size),
-                    "medium"))
+                    "low"))
         if not any(f.vendor == "Insyde H2O" for f in findings):
             findings.append(Finding(
                 "Insyde H2O", "Insyde NVRAM", None, 0,

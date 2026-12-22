@@ -9,3 +9,10 @@ node_modules/
 *.BIN
 *.rom
 *.ROM
+*.rar
+*.zip
+*.cap
+*.fd
+private-corpus/
+extracted-corpus/
+private-results/

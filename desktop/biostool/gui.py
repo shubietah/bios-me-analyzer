@@ -18,6 +18,7 @@ from . import repair as repairmod
 from . import external as externalmod
 from . import me_rebuild as rebuildmod
 from . import unlock as unlockmod
+from .output import write_new
 
 STATUS_COLORS = {"PASS": "#2e7d32", "WARN": "#b8860b", "FAIL": "#c62828", "INFO": "#1565c0"}
 
@@ -221,7 +222,11 @@ class App:
             return
         p = filedialog.asksaveasfilename(defaultextension=".html", filetypes=[("HTML", "*.html")])
         if p:
-            open(p, "w", encoding="utf-8").write(reportmod.html_report(self.analysis))
+            try:
+                write_new(p, reportmod.html_report(self.analysis).encode("utf-8"), inputs=(self.image_path,))
+            except (OSError, ValueError) as error:
+                messagebox.showerror("Report not saved", str(error))
+                return
             if messagebox.askyesno("Saved", "Report saved. Open in browser?"):
                 webbrowser.open("file://" + os.path.abspath(p))
 
@@ -230,7 +235,11 @@ class App:
             return
         p = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text", "*.txt")])
         if p:
-            open(p, "w", encoding="utf-8").write(reportmod.text_report(self.analysis))
+            try:
+                write_new(p, reportmod.text_report(self.analysis).encode("utf-8"), inputs=(self.image_path,))
+            except (OSError, ValueError) as error:
+                messagebox.showerror("Report not saved", str(error))
+                return
             messagebox.showinfo("Saved", "Report saved to %s" % p)
 
     def do_compare(self):
@@ -287,7 +296,11 @@ class App:
                 initialfile=os.path.splitext(os.path.basename(self.image_path))[0] + ".repaired.bin",
                 filetypes=[("Firmware", "*.bin")])
             if out:
-                open(out, "wb").write(r.data)
+                try:
+                    write_new(out, r.data, inputs=(self.image_path,))
+                except (OSError, ValueError) as error:
+                    messagebox.showerror("Output not saved", str(error))
+                    return
                 self.rep_txt.insert("end", "    -> written to %s\n" % out)
                 self.rep_txt.insert("end", "    VERIFY before flashing. Keep the original as backup.\n")
         else:

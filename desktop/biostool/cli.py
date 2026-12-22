@@ -11,6 +11,7 @@ from . import repair as repairmod
 from . import external as externalmod
 from . import me_rebuild as rebuildmod
 from . import unlock as unlockmod
+from .output import write_new
 
 
 def _read(path):
@@ -18,9 +19,8 @@ def _read(path):
         return f.read()
 
 
-def _save(path, data):
-    with open(path, "wb") as f:
-        f.write(data)
+def _save(path, data, inputs=()):
+    write_new(path, data, inputs=inputs)
     print("  -> wrote %s (%d bytes)" % (path, len(data)))
 
 
@@ -28,16 +28,17 @@ def cmd_analyze(a):
     data = _read(a.image)
     an = Analysis(a.image, data)
     if a.html:
-        _save(a.html, reportmod.html_report(an).encode("utf-8"))
+        _save(a.html, reportmod.html_report(an).encode("utf-8"), inputs=(a.image,))
     if a.json:
         import json
         obj = {"path": an.path, "size": an.size, "sha256": an.sha256,
                "kind": an.image_kind, "status": an.status,
                "container": an.container,
+               "amd": an.amd,
                "tests": [{"name": t.name, "status": t.status, "detail": t.detail} for t in an.tests],
                "me": an.me.summary() if an.me else None,
                "passwords": [f.row() for f in an.passwords]}
-        _save(a.json, json.dumps(obj, indent=2, default=str).encode())
+        _save(a.json, json.dumps(obj, indent=2, default=str).encode(), inputs=(a.image,))
     print(reportmod.text_report(an))
     dec = unlockmod.try_decode_passwords(an.data, an.passwords)
     if dec:
@@ -118,7 +119,7 @@ def cmd_repair(a):
         print("  " + line)
     if r.changed:
         out = a.out or (os.path.splitext(a.image)[0] + ".repaired.bin")
-        _save(out, r.data)
+        write_new(out, r.data, inputs=(a.image,) + ((a.donor,) if a.donor else ()))
         print("Repair written. VERIFY before flashing. Keep your original dump as backup.")
     else:
         print("No change made.")
@@ -135,6 +136,57 @@ def cmd_tools(a):
     print("Detected external tools:")
     for label, path in found.items():
         print("  %-12s  %s" % (label, path))
+    return 0
+
+
+def cmd_join_chips(a):
+    import json
+    from pathlib import Path
+    from .multichip import join_chips, split_chips
+    output = Path(a.out)
+    manifest_path = Path(str(output) + ".layout.json")
+    if output.exists() or manifest_path.exists():
+        raise ValueError("Choose new output and manifest filenames")
+    chips = [(os.path.basename(path), _read(path)) for path in a.chips]
+    combined, manifest = join_chips(chips)
+    if split_chips(combined, manifest) != chips:
+        raise ValueError("Internal chip round-trip verification failed")
+    write_new(output, combined, inputs=a.chips)
+    write_new(manifest_path, json.dumps(manifest, indent=2).encode(), inputs=a.chips)
+    print("Created combined image and layout manifest; verified byte-exact split round trip.")
+    return 0
+
+
+def cmd_split_chips(a):
+    import json
+    from pathlib import Path
+    from .multichip import split_chips
+    with open(a.manifest, encoding="utf-8") as source:
+        parts = split_chips(_read(a.image), json.load(source))
+    directory = Path(a.out_dir)
+    # A fresh directory prevents overwriting any existing chip files.
+    directory.mkdir(exist_ok=False)
+    for index, (_, data) in enumerate(parts, 1):
+        write_new(directory / ("chip-%02d.bin" % index), data, inputs=(a.image,))
+    print("Created %d chips with validated boundaries and hashes." % len(parts))
+    return 0
+
+
+def cmd_extract_oem(a):
+    import json
+    from pathlib import Path
+    from .containers import extract_payloads
+    outputs = extract_payloads(_read(a.image), os.path.basename(a.image))
+    directory = Path(a.out_dir)
+    directory.mkdir(exist_ok=False)
+    manifest = []
+    for item in outputs:
+        path = directory / item["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_new(path, item["data"], inputs=(a.image,))
+        manifest.append({k: v for k, v in item.items() if k != "data"})
+    write_new(directory / "extraction-manifest.json", json.dumps(manifest, indent=2).encode())
+    print("Extracted %d separate payloads. OEM signatures are unverified; payloads are not flash-ready." % len(outputs))
     return 0
 
 
@@ -186,6 +238,22 @@ def build_parser():
     s = sub.add_parser("tools", help="list detected external tools")
     s.set_defaults(func=cmd_tools)
 
+    s = sub.add_parser("join-chips", help="join chips in explicit address order; retain all bytes")
+    s.add_argument("chips", nargs="+")
+    s.add_argument("--out", required=True)
+    s.set_defaults(func=cmd_join_chips)
+
+    s = sub.add_parser("split-chips", help="split a combined image using its validated layout manifest")
+    s.add_argument("image")
+    s.add_argument("--manifest", required=True)
+    s.add_argument("--out-dir", required=True)
+    s.set_defaults(func=cmd_split_chips)
+
+    s = sub.add_parser("extract-oem", help="bounded ZIP/gzip/known-capsule extraction; never executes OEM programs")
+    s.add_argument("image")
+    s.add_argument("--out-dir", required=True)
+    s.set_defaults(func=cmd_extract_oem)
+
     s = sub.add_parser("gui", help="launch the graphical interface")
     s.set_defaults(func=cmd_gui)
     return p
@@ -196,7 +264,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         return args.func(args)
-    except FileNotFoundError as e:
+    except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return 2
 

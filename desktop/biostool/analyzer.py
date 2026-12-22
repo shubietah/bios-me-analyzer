@@ -5,6 +5,7 @@ from . import me as memod
 from . import uefi as uefimod
 from . import unlock as unlockmod
 from .identification import identify_container
+from .amd import inspect_amd
 from .util import sha256, md5, entropy, fill_ratio, human, is_blank
 
 COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
@@ -33,6 +34,7 @@ class Analysis:
         self.tests = []
         self.image_kind = "unknown"
         self.container = identify_container(self.data)
+        self.amd = None
         self._run()
 
     # ------------------------------------------------------------------
@@ -58,6 +60,7 @@ class Analysis:
             if bios_r:
                 self.bios = uefimod.BiosRegion(d[bios_r.base:bios_r.end], base_in_image=bios_r.base)
         else:
+            self.amd = inspect_amd(d)
             # maybe a bare ME region, or a BIOS-only / UEFI image
             if d[:4] == b"$FPT" or d[0x10:0x14] == b"$FPT":
                 self.image_kind = "Bare ME/TXE region ($FPT)"
@@ -70,6 +73,8 @@ class Analysis:
                 self.bios = uefimod.BiosRegion(d, base_in_image=0)
             else:
                 self.image_kind = "Unknown / raw binary"
+            if any(entry["checksum_ok"] for entry in self.amd["directories"]):
+                self.image_kind = "AMD firmware candidate (validated directory checksum)"
         vendor = self.bios.vendor if self.bios else "unknown"
         self.passwords = unlockmod.scan_passwords(
             d, bios_region=self.bios, me_region=self.me, vendor=vendor)
@@ -136,6 +141,12 @@ class Analysis:
                 self._add("ME note", "WARN", w)
 
         # BIOS / vendor
+        if self.amd and self.amd["directories"]:
+            for entry in self.amd["directories"]:
+                self._add("AMD directory", "INFO" if entry["checksum_ok"] else "WARN",
+                          "%s at 0x%X: %d entries; checksum %s. Firmware signature unverified; no PSP transplant supported."
+                          % (entry["signature"], entry["offset"], entry["count"],
+                             "valid" if entry["checksum_ok"] else "mismatch"))
         if self.bios:
             self._add("BIOS region", "INFO",
                       "Vendor: %s | %d FV(s), %d NVRAM store(s), %d variable(s)"

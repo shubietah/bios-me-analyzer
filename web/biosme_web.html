@@ -2005,7 +2005,7 @@ function render(){if(!CUR)return;const A=CUR;const ov=overall(A);const dg=diagno
     +"<div class='card'><b>Transplant region from donor</b> <span class=sub>(same size, same board model)</span>"
     +"<div class='act safe' style='margin-top:10px'><div class=act-btn>Region: <select id='treg' style='width:100%'><option>ME</option><option>BIOS</option><option>GbE</option><option>PDR</option><option>EC</option></select>"
     +"<button id='tdonor' style='margin-top:6px'>Pick donor &amp; transplant…</button></div>"
-    +"<div class=act-desc><span class=tag>Safe</span><br>Copies one region (for example ME) from a good dump of the same board model into your image. Same size only. For GbE the region is copied but your board's own MAC is kept and the checksum re-fixed, so the donor's MAC is never written onto your board.</div></div></div>"
+    +"<div class=act-desc><span class=tag>Safe</span><br>Copies a region from a donor after bounds checks. ME donor transplantation is blocked while full compatibility cannot be verified. For GbE the region is copied but your board's own MAC is kept and the checksum re-fixed, so the donor's MAC is never written onto your board.</div></div></div>"
     +"<div id='replog' class='card'><span class=sub>Pick an action above. The result shows what was found and every byte it would change, before any file is saved.</span></div>";
   $("#view3").innerHTML=rp;
   $("#tdonor").onclick=()=>{const inp=document.createElement("input");inp.type="file";inp.onchange=async e=>{const f=e.target.files[0];if(!f)return;const buf=await f.arrayBuffer();doTransplant($("#treg").value,f.name,buf);};inp.click();};
@@ -2053,14 +2053,13 @@ async function doTransplant(region,donorName,donorBuf){const dn=await analyze(do
   const r=ifdRegion(CUR.ifd,region),dr=dn.ifd.valid?ifdRegion(dn.ifd,region):null;
   if(!r){repErr("Region "+region+" is not present in the loaded image.");return;}
   if(!dr){repErr("The donor has no valid descriptor / "+region+" region.");return;}
+  for(const [image,reg] of [[CUR,r],[dn,dr]]){
+    if(!(reg.base>=0&&reg.base<reg.end&&reg.end<=image.data.length)){repErr("Region exceeds image bounds; transplant refused.");return;}
+    if(image.ifd.regions.some(other=>other.used&&other.name!==reg.name&&reg.base<other.end&&other.base<reg.end)){repErr("Region overlaps another descriptor region; transplant refused.");return;}
+  }
   if(dr.size!==r.size){repErr("Size mismatch: target "+hx(r.size)+" vs donor "+hx(dr.size)+". Refusing — use a same-model donor.");return;}
   if(blankRegion(dn.data,dr.base,Math.min(dr.end,dn.data.length))){repErr("Refused: the donor's "+region+" region is blank (all FF/00). Copying it would erase this board's "+region+". Use a donor that has real data there.");return;}
-  if(region==="ME"&&CUR.me&&dn.me){const a=CUR.me,b=dn.me;
-    if(a.version&&b.version&&a.version[0]!==b.version[0]){repErr("Refused: donor is "+b.family+" v"+b.versionStr+" but this board is "+a.family+" v"+a.versionStr+". A different ME generation won't run on this chipset."+stepsText("wrong-generation"));return;}
-    if(b.errors.length)log.push("WARNING: the donor ME itself has problems: "+b.errors.join("; ")+".");
-    if(a.versionStr!==b.versionStr)log.push("NOTE: donor ME v"+b.versionStr+" differs from this board's v"+a.versionStr+" (same generation, usually OK).");
-    const sa=meSkuGuess(CUR),sb=meSkuGuess(dn);if(sa&&sb&&(sa.token!==sb.token||(sa.plat&&sb.plat&&sa.plat!==sb.plat)))log.push("WARNING: SKU differs — this board looks "+sa.label+", donor looks "+sb.label+". A wrong SKU can hang the ME; check both with ME Analyzer.");
-    const[,fr]=mfsState(dn.data,b,dr.base);if(fr&&fr>0.25)log.push("NOTE: donor ME is 'Initialized' (used). Run Clean ME data on the result before flashing.");}
+  if(region==="ME"){repErr("ME donor compatibility is unverified: platform, SKU, SVN/VCN, IUP dependencies and OEM configuration must be established. Transplant refused; generation-specific FIT reconstruction and validation are required.");return;}
   const origBanks=region==="GbE"?gbeBanks(CUR.data,CUR):null;
   const d=CUR.data.slice();for(let i=0;i<r.size;i++)d[r.base+i]=dn.data[dr.base+i];
   if(region==="GbE"){const newBanks=gbeBanks(d,CUR);let kept=0;

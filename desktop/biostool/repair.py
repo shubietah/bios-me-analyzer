@@ -78,9 +78,27 @@ def transplant_region(an, region_name, donor_bytes):
     if not dr:
         log.append("Donor has no %s region." % region_name)
         return RepairResult(bytes(buf), log, False)
+    for label, image, region in (("Target", an, r), ("Donor", donor, dr)):
+        if not (0 <= region.base < region.end <= len(image.data)):
+            log.append(label + " region exceeds image bounds; transplant refused.")
+            return RepairResult(bytes(buf), log, False)
+        for other in image.ifd.used_regions():
+            if other.index != region.index and region.base < other.end and other.base < region.end:
+                log.append(label + " region overlaps " + other.name + "; transplant refused.")
+                return RepairResult(bytes(buf), log, False)
     if dr.size != r.size:
         log.append("Size mismatch: target %s=0x%X, donor=0x%X. Refusing (would corrupt layout). "
                    "Use a donor from the same board/BIOS version." % (region_name, r.size, dr.size))
+        return RepairResult(bytes(buf), log, False)
+    if an.data[r.base:r.end] == donor.data[dr.base:dr.end]:
+        log.append("Donor region is already byte-identical; no output needed.")
+        return RepairResult(bytes(buf), log, False)
+    if region_name == "ME":
+        # The current parser cannot prove SKU/platform/security-version and OEM
+        # configuration compatibility. Matching sizes/versions do not fill this
+        # evidence gap. Keep donor operations closed until supported evidence is
+        # parsed and independently validated, rather than silently transplanting.
+        log.append("ME donor compatibility is unverified: platform, SKU, SVN/VCN, IUP dependencies and OEM configuration must be established. Transplant refused; generation-specific FIT reconstruction and validation are required.")
         return RepairResult(bytes(buf), log, False)
     if region_name == "GbE":
         log.append("WARNING: GbE holds the board-unique MAC address. Transplanting will change the MAC.")

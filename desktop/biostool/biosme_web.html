@@ -574,6 +574,7 @@ en:{
  r_ver:"Version string: {0}",
  r_nover:"No version string found. Not always a problem, but it makes it hard to confirm the file.",
  r_chip_unknown:"The EC chip family could not be recognised from the file.",
+ r_bios_chip:"A UEFI firmware volume starts at {0}, so this file is a BIOS flash chip (for example the second chip of a two-chip board), not EC firmware. Check it in the BIOS analysis instead.",
  r_nocksum:"This EC format has no checksum that can be checked from the file, so the result is based on the signature and the structure.",
  r_ffhole:"{0} empty 4 KB blocks sit in the middle of the code area. Can be normal, but a big hole may be an incomplete write."
 },
@@ -633,6 +634,7 @@ ar:{
  r_ver:"نص الإصدار: {0}",
  r_nover:"لم يتم العثور على نص إصدار. ليست مشكلة دائماً، لكنها تصعّب التأكد من الملف.",
  r_chip_unknown:"تعذر التعرف على نوع شريحة EC من الملف.",
+ r_bios_chip:"يبدأ مجلد برنامج UEFI عند {0}، لذا هذا الملف شريحة BIOS (مثل الشريحة الثانية في لوحة بشريحتين) وليس برنامج EC. افحصه في تحليل BIOS بدلاً من ذلك.",
  r_nocksum:"هذا النوع من برامج EC لا يحتوي على checksum يمكن فحصه من الملف، لذا النتيجة مبنية على التوقيع والبنية.",
  r_ffhole:"{0} كتلة فارغة (4 كيلوبايت) في وسط منطقة الكود. قد يكون طبيعياً، لكن الفراغ الكبير قد يعني كتابة ناقصة."
 }};
@@ -666,16 +668,28 @@ function classifyStrings(list){const g={ver:[],board:[],vendor:[],date:[],other:
 // ---------- family detection ----------
 // ITE eFlash signature: A5 A5 A5 A5 A5 A5 A5 A5 85 12 5A 5A AA xx 55 55 (8-byte A5 run, sometimes 7)
 function findIteSig(d,start=0,end=d.length){const pat=[0x85,0x12,0x5A,0x5A,0xAA];let p=start;
-  while(true){const i=find(d,pat,p,end);if(i<0)return -1;let a=0;for(let k=i-1;k>=Math.max(0,i-8);k--){if(d[k]===0xA5)a++;else break;}if(a>=6)return i-a;p=i+1;}}
+  // The A5 run is followed directly by 85 12 5A 5A AA, or by one chip-specific byte first
+  // (seen as 94 on IT8987E and IT8995 dumps): A5 x7, 94, 85 12 5A 5A AA.
+  const run=k=>{let a=0;for(;k>=0&&a<8&&d[k]===0xA5;k--)a++;return a;};
+  while(true){const i=find(d,pat,p,end);if(i<0)return -1;let a=run(i-1);if(a>=6)return i-a;
+    if(i>=1&&d[i-1]!==0xA5){a=run(i-2);if(a>=6)return i-1-a;}p=i+1;}}
 function findIteSigLoose(d,end){/* damaged signature: A5 run of 6+ followed by something else, in first 4 KB */
   for(let i=0;i<Math.min(end,d.length)-8;i++){if(d[i]===0xA5&&d[i+1]===0xA5&&d[i+2]===0xA5&&d[i+3]===0xA5&&d[i+4]===0xA5&&d[i+5]===0xA5)return i;}return -1;}
 const NPCX=[0x5E,0x4D,0x3B,0x2A];
+// The 8051 core starts at 0x0000: LJMP (02 hh ll), SJMP (80 rr, relative to 0x0002) or AJMP
+// (aaa00001 ll, inside the first 2 KB page). ENE KB9022 dumps start with SJMP to 0x0010 (80 0E),
+// ITE IT8995 dumps with AJMP. Returns the target address, or -1.
+function startJump(d){if(d.length<3)return -1;const op=d[0];
+  if(op===0x02)return (d[1]<<8)|d[2];
+  if(op===0x80)return 2+((d[1]<<24)>>24);
+  if((op&0x1F)===0x01)return ((op>>5)<<8)|d[1];
+  return -1;}
 function detect(d,strs){const txt=strs.map(s=>s.text).join("\n");const hits=[];
   const ite=findIteSig(d,0,Math.min(d.length,0x10000));
   const npcx=find(d,NPCX,0,Math.min(d.length,0x10000));
   let mec=-1,mecTag="";for(const tg of ["PHCM","CSMS"]){const i=find(d,bytes(tg),0,Math.min(d.length,0x10000));if(i>=0){mec=i;mecTag=tg;break;}}
   const chip=(txt.match(/\b(IT8\d{3}[A-Z]?|IT5\d{3}[A-Z]?|KB9\d{2,3}[A-Z]?|KB3\d{3}|NPC[EX]\d{3}[A-Z]?|WPC[E]?\d{3}[A-Z]?|MEC\d{4}[A-Z]?|MEC\d{3})\b/)||[])[1]||"";
-  const s8051=d.length>3&&d[0]===0x02&&((d[1]<<8)|d[2])<d.length&&((d[1]<<8)|d[2])>2;
+  const sj=startJump(d);const s8051=d.length>3&&sj>2&&sj<d.length;
   let fam=null,conf="lo";
   if(ite>=0){fam="ite";conf="hi";}
   else if(npcx>=0||/\bNPC[EX]|\bWPCE|nuvoton|winbond/i.test(txt)){fam="npce";conf=npcx>=0?"hi":"med";}
@@ -704,6 +718,10 @@ async function analyzeEC(name,buf){const d=buf instanceof Uint8Array?buf:new Uin
     if(same&&n>=16*KB){logical=n;if(rep===2)R(1,"r_mirror",human(n));else R(1,"r_mirror4",String(rep));break;}}
   const v=d.subarray(0,logical);
   if(logical!==d.length)A.strs=A.strs.filter(x=>x.off<logical);A.groups=classifyStrings(A.strs);
+  // A BIOS chip saved under an EC name (e.g. chip 2 of a two-chip board): a UEFI firmware volume
+  // header (_FVH at +0x28 of a 4 KB block). The EC checks below would only produce false alarms.
+  for(let o=0;o+0x2C<=v.length;o+=0x1000)if(v[o+0x28]===0x5F&&v[o+0x29]===0x46&&v[o+0x2A]===0x56&&v[o+0x2B]===0x48){
+    A.biosChip=o;R(1,"r_bios_chip",hx(o,4));A.logical=logical;A.blocks=[];return A;}
   // size
   const fs=FAM_SIZES[det.fam]||[];
   if(STD.has(logical)){R(0,"r_size_ok",human(logical),fs.length&&fs.includes(logical/KB)&&det.fam!=="8051"?" ("+t("fam_"+det.fam).split(" (")[0]+")":"");}
@@ -735,9 +753,9 @@ async function analyzeEC(name,buf){const d=buf instanceof Uint8Array?buf:new Uin
     if(e>7.85)R(det.fam==="mec"?1:2,"r_entropy",e.toFixed(2));}
   // family-specific structure
   if(det.fam==="ite"){if(det.ite>=0)R(0,"r_sig_ok",hx(det.ite,4));else{const l=findIteSigLoose(v,4*KB);if(l>=0)R(2,"r_sig_bad",hx(l,4));else R(2,"r_sig_missing");}}
-  if(det.fam==="ite"||det.fam==="ene"||det.fam==="8051"){const tgt=(v[1]<<8)|v[2];
-    const ok=v[0]===0x02&&tgt<v.length&&!allSame(v,tgt,Math.min(v.length,tgt+16),0xFF)&&!allSame(v,tgt,Math.min(v.length,tgt+16),0x00);
-    if(ok)R(0,"r_reset_ok",hx(tgt,4));else R(2,"r_reset_bad",v[0]===0x02?hx(tgt,4):hx(v[0],2)+" "+hx(v[1],2)+" "+hx(v[2],2));}
+  if(det.fam==="ite"||det.fam==="ene"||det.fam==="8051"){const tgt=startJump(v);
+    const ok=tgt>2&&tgt<v.length&&!allSame(v,tgt,Math.min(v.length,tgt+16),0xFF)&&!allSame(v,tgt,Math.min(v.length,tgt+16),0x00);
+    if(ok)R(0,"r_reset_ok",hx(tgt,4));else R(2,"r_reset_bad",tgt>=0?hx(tgt,4):hx(v[0],2)+" "+hx(v[1],2)+" "+hx(v[2],2));}
   if(det.fam==="npce"&&det.npcx>=0)R(0,"r_npcx_ok",hx(det.npcx,4));
   if(det.fam==="mec"&&det.mec>=0)R(0,"r_mec_ok",hx(det.mec,4),det.mecTag);
   if(!det.fam)R(1,"r_chip_unknown");

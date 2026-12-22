@@ -6,6 +6,7 @@ from . import uefi as uefimod
 from . import unlock as unlockmod
 from .identification import identify_container
 from .amd import inspect_amd
+from . import ec as ecmod
 from .util import sha256, md5, entropy, fill_ratio, human, is_blank
 
 COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
@@ -35,6 +36,7 @@ class Analysis:
         self.image_kind = "unknown"
         self.container = identify_container(self.data)
         self.amd = None
+        self.ec = None
         self._run()
 
     # ------------------------------------------------------------------
@@ -71,6 +73,9 @@ class Analysis:
             elif uefimod.EFI_FV_SIG in d[:0x100000]:
                 self.image_kind = "BIOS/UEFI image (no descriptor)"
                 self.bios = uefimod.BiosRegion(d, base_in_image=0)
+            elif ecmod.looks_like_ec(d):
+                self.ec = ecmod.analyze_ec(d)
+                self.image_kind = "EC firmware (%s)" % self.ec["short_name"]
             else:
                 self.image_kind = "Unknown / raw binary"
             if any(entry["checksum_ok"] for entry in self.amd["directories"]):
@@ -81,12 +86,26 @@ class Analysis:
         self._tests()
 
     # ------------------------------------------------------------------
+    def _ec_tests(self):
+        """EC/KBC dump: the same checks and verdict as the browser's EC firmware tab."""
+        A = self.ec
+        chip = A["family_name"] + (" - " + A["chip"] if A["chip"] else "")
+        self._add("EC chip", "INFO", "%s (confidence: %s)" % (chip, {"hi": "high", "med": "medium"}.get(A["confidence"], "low")))
+        for lvl, key, msg in sorted(A["reasons"], key=lambda r: -r[0]):
+            name = "Image size" if key.startswith("r_size") else "EC check"
+            self._add(name, ecmod.LEVELS[lvl], msg)
+        self._add("EC verdict", ("PASS", "WARN", "FAIL")[max(0, A["level"])],
+                  "%s. A file check cannot prove the EC will start on the board; keep the original dump."
+                  % A["verdict"].capitalize())
+
     def _add(self, name, status, detail):
         self.tests.append(Test(name, status, detail))
 
     def _tests(self):
+        if self.ec:
+            self._ec_tests()
         # size sanity
-        if self.size in COMMON_SIZES:
+        elif self.size in COMMON_SIZES:
             self._add("Image size", "PASS", "%s (%d bytes) - standard SPI size" % (human(self.size), self.size))
         else:
             near = min(COMMON_SIZES, key=lambda x: abs(x - self.size))

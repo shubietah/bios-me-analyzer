@@ -33,6 +33,7 @@ def cmd_analyze(a):
         import json
         obj = {"path": an.path, "size": an.size, "sha256": an.sha256,
                "kind": an.image_kind, "status": an.status,
+               "container": an.container,
                "tests": [{"name": t.name, "status": t.status, "detail": t.detail} for t in an.tests],
                "me": an.me.summary() if an.me else None,
                "passwords": [f.row() for f in an.passwords]}

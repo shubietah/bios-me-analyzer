@@ -129,6 +129,11 @@ class MeRegion:
 
     def _parse_fpt(self):
         d, o = self.data, self.fpt_off
+        if o + 0x20 > len(d):
+            self.errors.append("Truncated FPT header")
+            self.fpt_broken = True
+            self.fpt_num = 0
+            return
         self.fpt_num = u32(d, o + 4)
         self.fpt_hver = u8(d, o + 8)
         self.fpt_ever = u8(d, o + 9)
@@ -236,7 +241,7 @@ class MeRegion:
                 if hdr >= 0:
                     dt = u32(b, hdr + 0x14)
                     s = "%08X" % dt
-                    if s[:2] in ("20", "19") and 1 <= int(s[4:6] or 0) <= 12:
+                    if s.isdecimal() and s[:2] in ("20", "19") and 1 <= int(s[4:6]) <= 12 and 1 <= int(s[6:8]) <= 31:
                         self.build_date = "%s-%s-%s" % (s[:4], s[4:6], s[6:8])
                 self.manifest_off = base + i
                 return
@@ -249,11 +254,18 @@ class MeRegion:
             return
         n = u32(d, o + 4)
         hlen = u8(d, o + 10) or 0x10
+        end = min(len(d), o + ftpr.length)
+        if hlen < 0x10 or n > 128 or o + hlen + n * 0x18 > end:
+            self.errors.append("CPD directory exceeds its partition or has invalid header/count")
+            return
         for i in range(min(n, 128)):
             e = o + hlen + i * 0x18
             nm = bytes(d[e:e + 12]).rstrip(b"\x00").decode("ascii", "replace")
             off = u32(d, e + 12) & 0x1FFFFFF
             ln = u32(d, e + 16)
+            if off > ftpr.length or ln > ftpr.length - off:
+                self.errors.append("CPD entry %s exceeds its partition" % nm)
+                continue
             self.cpd[nm] = (off, ln)
 
     def _classify(self):

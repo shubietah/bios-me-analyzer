@@ -95,9 +95,19 @@ class BiosRegion:
                     fvlen = u64(d, off + 0x20)
                     rev = u8(d, off + 0x37)
                     attr = u32(d, off + 0x2C)
-                    if 0 < fvlen <= n - off + step:
+                    hlen = u16(d, off + 0x30)
+                    if fvlen < 0x38 or fvlen > n - off:
+                        self.warnings.append("FV at 0x%X has invalid/truncated length 0x%X" % (off, fvlen))
+                    elif hlen < 0x38 or hlen % 2 or hlen > fvlen:
+                        self.warnings.append("FV at 0x%X has invalid header length 0x%X" % (off, hlen))
+                    else:
                         erase = 0xFF if (attr & 0x800) else 0x00
-                        self.volumes.append(FirmwareVolume(off, fvlen, guid, attr, rev, erase))
+                        volume = FirmwareVolume(off, fvlen, guid, attr, rev, erase)
+                        volume.header_length = hlen
+                        volume.checksum_ok = sum(struct.unpack_from("<%dH" % (hlen // 2), d, off)) & 0xFFFF == 0
+                        self.volumes.append(volume)
+                        if not volume.checksum_ok:
+                            self.warnings.append("FV at 0x%X header checksum mismatch" % off)
                         if fvlen >= step and (fvlen % step == 0):
                             off += fvlen
                             continue
@@ -141,9 +151,11 @@ class BiosRegion:
                 if i < 0:
                     break
                 size = u32(d, i + 4) if i + 8 <= len(d) else 0
-                if 0 < size < len(d):
+                if 0x10 <= size <= len(d) - i:
                     self.nvram_stores.append((fmt, i, size))
                     self._parse_vss(i, size, fmt)
+                else:
+                    self.warnings.append("%s store at 0x%X has invalid/truncated size" % (fmt, i))
                 pos = i + 4
         # NVAR store (AMI)
         self._scan_nvar(d)
@@ -190,6 +202,9 @@ class BiosRegion:
                 continue
             guid = guid_str(d, off + 16)
             name_off = off + 0x20
+            if namelen % 2 or name_off + namelen + datalen > end:
+                self.warnings.append("%s variable at 0x%X exceeds its store" % (fmt, off))
+                break
             try:
                 name = d[name_off:name_off + namelen - 2].decode("utf-16-le", "replace").rstrip("\x00")
             except Exception:

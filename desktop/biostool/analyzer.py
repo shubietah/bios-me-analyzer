@@ -4,6 +4,7 @@ from . import ifd as ifdmod
 from . import me as memod
 from . import uefi as uefimod
 from . import unlock as unlockmod
+from .identification import identify_container
 from .util import sha256, md5, entropy, fill_ratio, human, is_blank
 
 COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
@@ -31,12 +32,20 @@ class Analysis:
         self.passwords = []
         self.tests = []
         self.image_kind = "unknown"
+        self.container = identify_container(self.data)
         self._run()
 
     # ------------------------------------------------------------------
     def _run(self):
         d = self.data
         self.ifd = ifdmod.FlashDescriptor(d)
+        if self.container["kind"]:
+            self.image_kind = self.container["kind"]
+            self._tests()
+            self._add("Outer container", "FAIL" if self.container["errors"] else "INFO",
+                      "; ".join(self.container["errors"]) or
+                      "Container identified from bytes; extract a separate payload before chip analysis. OEM signature has not been authenticated.")
+            return
         if self.ifd.valid:
             self.image_kind = "Full SPI image (has flash descriptor)"
             me_r = self.ifd.region("ME")
@@ -52,6 +61,9 @@ class Analysis:
             # maybe a bare ME region, or a BIOS-only / UEFI image
             if d[:4] == b"$FPT" or d[0x10:0x14] == b"$FPT":
                 self.image_kind = "Bare ME/TXE region ($FPT)"
+                self.me = memod.MeRegion(d, base_in_image=0)
+            elif d[:4] in (b"\xaa\x55\0\0", b"\xaa\x55\xaa\0"):
+                self.image_kind = "Intel BPDT/IFWI candidate (limited parsing)"
                 self.me = memod.MeRegion(d, base_in_image=0)
             elif uefimod.EFI_FV_SIG in d[:0x100000]:
                 self.image_kind = "BIOS/UEFI image (no descriptor)"
@@ -129,6 +141,8 @@ class Analysis:
                       "Vendor: %s | %d FV(s), %d NVRAM store(s), %d variable(s)"
                       % (self.bios.vendor, len(self.bios.volumes),
                          len(self.bios.nvram_stores), len(self.bios.variables)))
+            for warning in self.bios.warnings:
+                self._add("BIOS structure", "WARN", warning)
 
         # GbE
         if self.gbe_mac:

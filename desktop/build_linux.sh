@@ -16,8 +16,11 @@ if ! command -v python3 >/dev/null; then
   exit 1
 fi
 if ! python3 -c "import tkinter" 2>/dev/null; then
-  echo "[i] python3-tk missing (needed for the GUI). Installing it is recommended:"
-  echo "    sudo apt install python3-tk"
+  # Without Tkinter, PyInstaller only warns and builds a GUI binary that cannot open a window.
+  echo "[!] Tkinter is not available for $(python3 --version 2>&1) (needed for the GUI build)."
+  echo "    Install the Tk package for this Python version (e.g. sudo apt install python3-tk),"
+  echo "    or run this script with a Python that has Tkinter. Nothing was built."
+  exit 1
 fi
 
 echo "[*] Installing PyInstaller (one-time, user scope)..."

@@ -3,6 +3,7 @@ import html
 import time
 from .util import human
 from . import COPYRIGHT, TAGLINE
+from . import readcheck as readcheckmod
 
 _CSS = """
 body{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
@@ -69,6 +70,7 @@ def text_report(an):
         for f in an.passwords:
             L.append("  [%-6s] %-10s %-18s @0x%X  %s" %
                      (f.confidence, f.vendor, f.where, f.offset or 0, f.detail))
+    L.extend(readcheckmod.text_section(an))
     return "\n".join(L)
 
 
@@ -95,6 +97,11 @@ def html_report(an):
             "".join("<tr><td>%s</td><td>%s</td><td class=mono>0x%X</td><td>%s</td><td>%s</td></tr>"
                     % (_b(f.vendor), _b(f.where), f.offset or 0, _b(f.confidence), _b(f.detail))
                     for f in an.passwords) + "</table>"
+    R = readcheckmod.read_check(an)
+    rw = readcheckmod.worst(R)
+    rq = ("<h2>Is this a good programmer read? <span class='badge %s'>%s</span></h2><table><tr><th>Status</th><th>Check</th><th>Detail</th></tr>"
+          % (rw, readcheckmod.VERDICT[rw]) + "".join("<tr><td><span class='badge %s'>%s</span></td><td>%s</td><td>%s</td></tr>"
+                                                    % (st, st, _b(nm), _b(dt)) for st, nm, dt, _f in R) + "</table>")
     pills = "".join("<span class='pill'><span class='badge %s'>%s</span> %d</span>" % (k, k, counts.get(k, 0))
                     for k in ("PASS", "WARN", "FAIL", "INFO") if counts.get(k))
     return """<!DOCTYPE html><html><head><meta charset=utf-8><title>BIOS-ME report</title>
@@ -104,11 +111,11 @@ def html_report(an):
 <div>%s</div>
 <div class=sub style="margin-top:12px">Kind: %s<br>SHA-256 <span class=mono>%s</span></div>
 <h2>Health tests</h2><table><tr><th>Status</th><th>Test</th><th>Detail</th></tr>%s</table>
-%s%s%s
+%s%s%s%s
 <div class=foot>Generated %s by Shubietah&trade; BIOS-ME Toolkit. &copy; 2026 Mohammad Shubietah, MIT license. For firmware you own or are authorised to service.</div>
 </div></body></html>""" % (
         _CSS, _b(an.path), human(an.size), an.status, an.status, pills,
-        _b(an.image_kind), _b(an.sha256), rows, regions, me, pw,
+        _b(an.image_kind), _b(an.sha256), rows, rq, regions, me, pw,
         time.strftime("%Y-%m-%d %H:%M"))
 
 

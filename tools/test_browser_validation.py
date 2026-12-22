@@ -206,6 +206,24 @@ class BrowserValidation(unittest.TestCase):
                 r.get("extra_all_ff") for r in desk["chips"] if r.get("extra")))
         self.assertEqual(self.page.evaluate("d => BP.declaredSizes(new Uint8Array(d))", list(c1[:0x1000])), [0x200000, 0x400000])
 
+    def test_read_check_parity(self):
+        """Browser 'Is this a good read?' rows equal the desktop read check (chip 1 of 2, EC, short, mirrored)."""
+        import base64
+        import test_multichip as tm
+        from biostool.analyzer import Analysis
+        from biostool import readcheck
+        c1, c2 = tm.two_chip_board()
+        changing = bytes(range(256)) * 512                       # 128 KB
+        cases = [c1, c1 + b"\xff" * 64, c1 + c2, (c1 + c2)[:len(c1) // 2], changing, changing * 32,
+                 changing * 16 + changing * 16, b"\xff" * 0x100000]
+        for i, data in enumerate(cases):
+            desk = [[s, n, f] for s, n, _d, f in readcheck.read_check(Analysis("r.bin", data))]
+            web = self.page.evaluate("""async b => { const d = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+              const A = await analyze('r.bin', d.buffer); BP.readWorst(A);
+              return (BP.cache.get(A).readcheck || []).map(r => [r.status, r.name, r.fix || null]); }""",
+                                     base64.b64encode(data).decode())
+            self.assertEqual(web, desk, i)
+
     def test_no_browser_exceptions(self):
         self.assertEqual(self.errors, [])
 

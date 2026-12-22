@@ -2838,8 +2838,13 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
     if (A.meFile) { add("INFO", "ME region file", human(n) + " Intel ME region (not a full chip read), so the read-quality and flash-chip-size checks don't apply. See the ME Analyzer."); return R; }
     // whole-file blank
     if (isBlank(d)) { add("FAIL", "Blank read", "Every byte is " + hx(d[0], 2) + ". The programmer read nothing: check the clip, the chip orientation (pin 1 dot) and the voltage, then read again.", "reread"); return R; }
+    // EC / KBC firmware (the EC firmware tab's own test): EC chips and e-flash come in their own sizes (64 KB,
+    // 128 KB...), so the BIOS flash-chip size and mirrored-read checks here don't apply. The EC tab checks those.
+    const ecLike = /\bEC\b/i.test(A.kind || "") || (n <= 0x40000 && !(A.amdEfs >= 0) && !(A.ifd && A.ifd.valid) && !A.me);
+    if (ecLike) add("INFO", "EC firmware", human(n) + " looks like EC / keyboard-controller firmware, not a BIOS chip read. EC chips have their own sizes, so the BIOS chip-size check doesn't apply here; the EC firmware tab checks its size, mirrored reads and blank blocks.");
     // size
-    if (REAL_SIZES.includes(n)) add("PASS", "Size", human(n) + " = " + (n * 8 / 1048576) + " Mbit, a real chip size.");
+    if (ecLike) { /* checked on the EC firmware tab */ }
+    else if (REAL_SIZES.includes(n)) add("PASS", "Size", human(n) + " = " + (n * 8 / 1048576) + " Mbit, a real chip size.");
     else if (COMBO_SIZES.includes(n)) add("INFO", "Size", human(n) + " is two chips joined (for example 8 MB + 4 MB). Split it before writing (Two chips tab).");
     else {
       // standard chip size plus a small header or footer the dumper added (e.g. 16 MB + 4 KB)?
@@ -2862,7 +2867,14 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
     // 16 MB cut off from a 32 MB chip (3-byte addressing): descriptor says bigger
     if (A.ifd && A.ifd.valid) {
       const maxEnd = Math.max(...A.ifd.regions.filter((r) => r.used).map((r) => r.end));
-      if (maxEnd > n) add("FAIL", "Read too short", "The flash descriptor maps regions up to " + human(maxEnd) + " but the file is " + human(n) + "." + (n === 16777216 ? " Chips over 16 MB need 4-byte addressing: use a programmer program that supports it (NeoProgrammer, flashrom) and read again." : " Read the whole chip again with the right size selected."), "reread");
+      // Boards with two SPI chips: a read of chip 1 alone is a normal, complete read of that chip. The
+      // descriptor maps the BIOS region onto chip 2, so it is past the end of this file. Say so instead of
+      // calling it a short read (and don't run the reset-vector / BIOS-region checks on bytes it can't hold).
+      const CL = maxEnd > n ? chipLayout(A) : null;
+      if (CL && CL.nc === 2 && CL.s1 && CL.s2 && (n === CL.s1 || (n > CL.s1 && n - CL.s1 <= 0x20000 && d.subarray(CL.s1).every((x) => x === 0xFF)))) {
+        A._rcChip1 = true;
+        add("WARN", "Chip 1 of 2", "The flash descriptor says this board has two flash chips (chip 1 = " + human(CL.s1) + ", chip 2 = " + human(CL.s2) + "). This file is a complete read of chip 1; the regions up to " + human(maxEnd) + " continue on chip 2. Read chip 2 too and join the two reads (Two chips tab) before you analyse or repair. Write each chip back on its own.");
+      } else if (maxEnd > n) add("FAIL", "Read too short", "The flash descriptor maps regions up to " + human(maxEnd) + " but the file is " + human(n) + "." + (n === 16777216 ? " Chips over 16 MB need 4-byte addressing: use a programmer program that supports it (NeoProgrammer, flashrom) and read again." : " Read the whole chip again with the right size selected."), "reread");
     } else {
       // descriptor shifted by a byte or two = bad contact/timing
       for (let o = 0; o < 0x40; o++) if (o !== 0x10 && o !== 0 && u32(d, o) === 0x0FF0A55A) { add("FAIL", "Shifted data", "The flash descriptor signature is at " + hx(o) + " instead of 0x10. The data is shifted, which points to a bad clip contact or too fast a read speed.", "reread"); break; }
@@ -2894,6 +2906,8 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
       else if (D.amd) add("INFO", "Reset vector", "AMD platform: the CPU is brought up by the PSP, not a top-of-flash x86 reset vector, so an empty top here is normal and isn't a bad read.");
       else if (biosR && !biosTopmost) add("INFO", "Reset vector", "The BIOS region isn't the top region of this flash, so the x86 reset vector isn't at its end. Check skipped.");
       // Apple / non-PC / unknown: no reset-vector row (the device card already explains the type).
+    } else if (biosR && biosR.end > n) {
+      add("INFO", "Reset vector", "The BIOS region ends at " + hx(biosR.end, 8) + ", past the end of this " + human(n) + " file, so the CPU start code isn't in it. Check skipped.");
     } else if (A.ifd && A.ifd.valid || A.kind.startsWith("BIOS/UEFI")) {
       const rvEnd = biosR ? biosR.end : n; const top = rvEnd - 16; const c = d[top];
       const where = biosR && biosR.end !== n ? "end of the BIOS region" : "top of the chip";
@@ -2904,7 +2918,7 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
     }
     // big blank holes inside the BIOS region
     const br = BP.region(A, "BIOS");
-    if (br) {
+    if (br && br.end <= n) {
       const fr = fillRatio(d, br.base, br.end);
       if (fr < 0.02) add("FAIL", "BIOS region empty", "The BIOS region is " + (fr * 100).toFixed(1) + "% filled. It was erased or not read.", "reread");
       else {
@@ -3135,6 +3149,8 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
     el.innerHTML = h;
   };
   BP.chipInfo = chipInfo;
+  // The same naming rules, exported for the desktop app (tools/export_chip_db.js writes desktop/biostool/chips_db.json).
+  BP.CHIP_RULES = { CHIP_FAMILIES, MAKER_PREFIX, JEDEC_MAKERS, JEDEC_TYPES, SIZE_FROM_MBIT, PKG };
 
   // =====================================================================
   // 3. Two chips: split and join

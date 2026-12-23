@@ -12,6 +12,8 @@ from . import external as externalmod
 from . import me_rebuild as rebuildmod
 from . import unlock as unlockmod
 from .output import write_new
+from . import readcheck as readcheckmod
+from . import chips as chipsmod
 
 
 def _read(path):
@@ -37,7 +39,8 @@ def cmd_analyze(a):
                "amd": an.amd,
                "tests": [{"name": t.name, "status": t.status, "detail": t.detail} for t in an.tests],
                "me": an.me.summary() if an.me else None,
-               "passwords": [f.row() for f in an.passwords]}
+               "passwords": [f.row() for f in an.passwords],
+               "read_check": [{"status": r[0], "name": r[1], "detail": r[2]} for r in readcheckmod.read_check(an)]}
         _save(a.json, json.dumps(obj, indent=2, default=str).encode(), inputs=(a.image,))
     print(reportmod.text_report(an))
     dec = unlockmod.try_decode_passwords(an.data, an.passwords)
@@ -47,6 +50,53 @@ def cmd_analyze(a):
         for f, pw in dec:
             print("  [%s %s]  ->  %s" % (f.vendor, f.where, pw))
     return 0 if an.status != "FAIL" else 2
+
+
+def cmd_check_read(a):
+    rc = 0
+    for path in a.images:
+        an = Analysis(path, _read(path))
+        print("%s  (%s)" % (path, an.image_kind))
+        print("\n".join(readcheckmod.text_section(an)))
+        print()
+        w = readcheckmod.worst(readcheckmod.read_check(an))
+        rc = max(rc, {"PASS": 0, "WARN": 1, "FAIL": 2}[w])
+    return rc
+
+
+def _compare(paths, majority=None, written=False):
+    reads = [(p, _read(p)) for p in paths]
+    r = readcheckmod.compare_reads(reads)
+    print(("Written file %s vs read-back:" if written else "Reads compared with %s:") % paths[0])
+    txt = readcheckmod.compare_text(reads, r)
+    if written:  # only the per-file lines; the verdict below says what it means
+        txt = "\n".join(x for x in txt.splitlines() if x.startswith("  "))
+    print(txt)
+    if written:
+        print("VERIFY OK: the chip holds exactly the file you wrote." if r["same"] else
+              "VERIFY FAILED: the chip does not hold the file you wrote. Erase and write again (lower speed, check the "
+              "clip and the voltage), then read back and compare again. Keep your original read.")
+    if majority:
+        if r.get("majority") is None:
+            print("No majority file: it needs 3 reads of the same size that differ.")
+        else:
+            _save(majority, r["majority"], inputs=tuple(paths))
+    return 0 if r["same"] else 2
+
+
+def cmd_compare_reads(a):
+    if not 2 <= len(a.reads) <= 3:
+        raise ValueError("give 2 or 3 reads of the same chip")
+    return _compare(a.reads, a.majority)
+
+
+def cmd_verify_write(a):
+    return _compare([a.written, a.readback], written=True)
+
+
+def cmd_chip(a):
+    print(chipsmod.text(" ".join(a.query)))
+    return 0
 
 
 def cmd_rebuild(a):
@@ -267,6 +317,24 @@ def build_parser():
     s.add_argument("--donor", help="donor image for transplant")
     s.add_argument("--region", help="region to transplant (ME/BIOS/GbE/...)")
     s.set_defaults(func=cmd_repair)
+
+    s = sub.add_parser("check-read", help="is this a good programmer read? (size, mirrored data, stuck bits, reset vector)")
+    s.add_argument("images", nargs="+")
+    s.set_defaults(func=cmd_check_read)
+
+    s = sub.add_parser("compare-reads", help="compare 2-3 reads of the same chip; --majority builds a vote file from 3")
+    s.add_argument("reads", nargs="+")
+    s.add_argument("--majority", help="write the majority-vote file of 3 reads here")
+    s.set_defaults(func=cmd_compare_reads)
+
+    s = sub.add_parser("verify-write", help="after writing: compare the file you wrote with a read-back of the chip")
+    s.add_argument("written")
+    s.add_argument("readback")
+    s.set_defaults(func=cmd_verify_write)
+
+    s = sub.add_parser("chip", help="look up a flash chip by marking or JEDEC ID: voltage, size, programmer settings")
+    s.add_argument("query", nargs="+")
+    s.set_defaults(func=cmd_chip)
 
     s = sub.add_parser("rebuild", help="show where to download the matching ME file + rebuild steps")
     s.add_argument("image")

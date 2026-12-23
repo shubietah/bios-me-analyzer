@@ -168,6 +168,22 @@ class LayoutTable(unittest.TestCase):
         struct.pack_into("<H", b, 4, 60)
         self.assertTrue(cse.parse_bpdt(bytes(b), 0)["errors"])
 
+    def test_data_fpt_beyond_initial_signature_scan(self):
+        # CSME may put the data partition after its boot partitions, outside
+        # the first 8 KiB signature scan. Follow the layout table instead.
+        d = layout16(region_size=0x900000)
+        data_off = 0x635000
+        d[data_off:data_off + 0x40] = d[0x1000:0x1040]
+        d[0x1000:0x1040] = b"\xff" * 0x40
+        struct.pack_into("<II", d, 0x10, data_off, 0x5000)
+        me = MeRegion(bytes(d))
+        self.assertEqual(me.fpt_off, data_off)
+        self.assertTrue(me.layout.startswith("CSE layout table"))
+        self.assertIsNotNone(me.entry("FTPR"))
+        self.assertEqual(me.entry("FTPR").offset, 0x11000)
+        self.assertNotIn("$FPT partition table not found - ME region corrupted or not Intel ME", me.errors)
+        self.assertNotIn("FTPR (main code partition) missing from FPT", me.errors)
+
     def test_me_region_uses_layout(self):
         me = MeRegion(bytes(layout16()))
         self.assertTrue(me.layout.startswith("CSE layout table"))

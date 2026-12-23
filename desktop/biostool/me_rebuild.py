@@ -17,6 +17,7 @@ import re
 import os
 import sys
 import urllib.parse
+import hashlib
 
 REPO_FIRMWARE = ("https://winraid.level1techs.com/t/"
                  "intel-cs-me-cs-txe-cs-sps-gsc-pmc-pchc-phy-orom-firmware-repositories/30869")
@@ -60,17 +61,18 @@ def _db():
 
 
 def sku_token(me):
-    if not me or not me.version:
+    """SKU token read from the firmware ($SKU for ME 2-10, FTPR manifest
+    extension 0x0C for CSME 11+). Region size is not evidence: a 4 MB region
+    can hold 1.5MB firmware, and H/LP never shows in the size. Returns
+    (token, label) where token is e.g. "1.5MB", "5MB_MB" or "CON_LP", or
+    (None, None) when the firmware does not say."""
+    if not me or not getattr(me, "version", None):
         return None, None
-    mj = me.version[0]
-    size = len(me.data)
-    used = getattr(me, "fw_end", 0) or 0
-    if 6 <= mj <= 10:
-        big = used > 0x280000 or size > 0x300000
-        return ("5MB", "5MB (Corporate / AMT)") if big else ("1.5MB", "1.5MB (Consumer)")
-    if mj >= 11:
-        return ("COR", "Corporate (COR)") if size > 0x380000 else ("CON", "Consumer (CON) - confirm H/LP with ME Analyzer")
-    return None, None
+    info = getattr(me, "sku_info", None) or {}
+    tok = info.get("token")
+    if not tok:
+        return None, None
+    return tok, "%s (from %s)" % (info.get("label") or tok, info.get("source") or "firmware")
 
 
 def fw_file(name):
@@ -87,16 +89,29 @@ def find_firmware(me):
     db = _db()
     items = []
     for n in (db["fam"].get(fam) or []):
+        if not isinstance(n, str):
+            continue
         p = n.split("_")
         try:
             ver = [int(x) for x in p[0].split(".")]
         except ValueError:
             continue
+        if len(ver) != 4 or any(x < 0 or x > 65535 for x in ver) or len(p) < 3 or p[-1] not in ("RGN", "EXTR", "EXTR-Y", "EXTR-N"):
+            continue
         items.append({"name": n, "ver": ver, "sku": "_".join(p[1:-1]), "type": p[-1]})
     tok, label = sku_token(me)
 
     def sku_ok(f):
-        return not tok or tok in f["sku"].split("_") or f["sku"].startswith(tok)
+        if not tok:
+            return False
+        parts = f["sku"].split("_")
+        return all(t in parts for t in tok.split("_"))
+
+    for item in items:
+        item["sku_hint_match"] = sku_ok(item)
+        # A size-derived hint never establishes donor compatibility.
+        item["compatibility_verified"] = False
+        item["hash_records"] = db.get("hashes", {}).get(fam + "/" + item["name"], [])
 
     same = [f for f in items if f["ver"][:2] == v[:2]]
     exact = sorted([f for f in same if f["ver"] == v], key=lambda f: (not sku_ok(f), f["type"] != "RGN"))
@@ -114,10 +129,22 @@ def find_firmware(me):
                 break
     key = None if "TXE" in fam else ("ME %d" % mj if mj <= 8 else ("ME %d.%d" % (mj, v[1]) if mj <= 10 else "CSME %d.%d" % (mj, v[1])))
     arch = ME_ARCHIVES.get(key) if key else None
-    return {"fam": fam, "sku": tok, "sku_label": label, "exact": exact, "nearest": nearest, "sku_ok": sku_ok,
+    return {"fam": fam, "sku": tok, "sku_label": label, "exact": exact, "nearest": nearest,
+            "sku_source": ((getattr(me, "sku_info", None) or {}).get("source") if tok else "unknown"), "compatibility_verified": False,
             "archive_name": ("%s Repository %s.rar" % (key, arch[1])) if arch else None,
             "archive_url": (MEGA_ME + "/file/" + arch[0]) if arch else (MEGA_TXE if "TXE" in fam else MEGA_ME),
             "db_rev": db.get("rev", "")}
+
+
+def verify_candidate_bytes(candidate, data):
+    """Check downloaded bytes against indexed SHA-256; not a compatibility gate."""
+    digest = hashlib.sha256(data).hexdigest()
+    hashes = {r.get("digest", "").lower() for r in candidate.get("hash_records", [])
+              if r.get("algorithm") == "sha256" and
+              re.fullmatch(r"[0-9a-fA-F]{64}", r.get("digest", ""))}
+    return {"sha256": digest,
+            "hash_status": ("match" if digest in hashes else "mismatch") if hashes else "unavailable",
+            "compatibility_verified": False}
 
 
 def _search_url(terms):
@@ -125,19 +152,21 @@ def _search_url(terms):
 
 
 def guess_sku(me):
-    """Best-effort SKU hint. Confirm with ME Analyzer before downloading."""
-    if not me or not me.version:
+    """Human-readable SKU line for reports. Unknown parts stay unknown."""
+    if not me or not getattr(me, "version", None):
         return None
-    mj = me.version[0]
-    size = len(me.data)
-    bits = []
-    # 1.5MB vs 5MB for ME 6-10; LP vs H / Consumer vs Corporate for CSME 11+
-    if mj <= 10:
-        bits.append("1.5MB" if size <= 2 << 20 else "5MB")
-    else:
-        bits.append("Consumer or Corporate (confirm with MEA)")
-        bits.append("LP (laptop) or H (desktop) - confirm with MEA")
-    return ", ".join(bits)
+    info = getattr(me, "sku_info", None) or {}
+    if info.get("token"):
+        return "%s - read from %s" % (info.get("label") or info["token"], info.get("source"))
+    if info.get("type"):
+        return ("%s, platform (H/LP) not recorded in this firmware - confirm with ME Analyzer"
+                % csemod_name(info["type"]))
+    return "Not readable from this firmware - confirm the SKU with ME Analyzer before downloading"
+
+
+def csemod_name(t):
+    from .cse import CSE_SKU_NAMES
+    return CSE_SKU_NAMES.get(t, t)
 
 
 def rebuild_plan(analysis):
@@ -166,9 +195,14 @@ def rebuild_plan(analysis):
     out["firmware"] = fw
     want = None
     if fw:
-        want = next((f for f in fw["exact"] if fw["sku_ok"](f)), None) or (fw["nearest"][0] if fw["nearest"] else (fw["exact"][0] if fw["exact"] else None))
+        candidates = [f for f in fw["exact"] if f["sku_hint_match"] and f["type"] == "RGN"]
+        # Keep a unique stock filename as a research hint, never select among
+        # ambiguous H/LP variants or fall back to initialized extracted firmware.
+        want = candidates[0] if len(candidates) == 1 else None
     fname = fw_file(want["name"]) if want else None
     out["file_name"] = fname
+    out["match_status"] = "unverified_exact_candidate" if fname else "no_exact_candidate"
+    out["compatibility_verified"] = False
     links = []
     if fw and fw["archive_name"]:
         links.append(("1. Community repository - direct archive: " + fw["archive_name"], fw["archive_url"]))
@@ -194,7 +228,7 @@ def rebuild_plan(analysis):
         "(FPT: FPTW64.exe -me -f me.bin, or a programmer).",
     ]
     out["notes"] = [
-        "Use an RGN (Region) file of the SAME version and SKU. A wrong SKU can hang the ME.",
+        "Use an RGN (Region) file of the SAME version and SKU. A wrong SKU can hang the ME. Size-derived SKU hints are not compatibility proof. Nearest builds and other SKUs are research-only; verify platform, SKU, security versions and region layout before any repair.",
     ]
     if mj >= 12:
         out["notes"].append(
@@ -222,14 +256,14 @@ def text_plan(analysis):
     if fw:
         L.append("")
         L.append("EXACT FIRMWARE FILE (ME Analyzer repository DB %s)" % fw["db_rev"])
-        ex = [f for f in fw["exact"] if fw["sku_ok"](f)]
+        ex = [f for f in fw["exact"] if f["sku_hint_match"]]
         for f in ex:
-            L.append("  EXACT MATCH  " + fw_file(f["name"]) + ("   (stock / clean, best)" if f["type"] == "RGN" else "   (extracted from an OEM BIOS)"))
+            L.append("  EXACT VERSION / SKU HINT  " + fw_file(f["name"]) + ("   (stock / clean, best)" if f["type"] == "RGN" else "   (extracted from an OEM BIOS)"))
         if not ex and fw["nearest"]:
             L.append("  Your exact build isn't in the repository. NEAREST builds of the same line:")
             for f in fw["nearest"]:
-                L.append("  NEAREST      " + fw_file(f["name"]))
-        other = [f for f in fw["exact"] if not fw["sku_ok"](f)]
+                L.append("  NEAREST (research only)  " + fw_file(f["name"]))
+        other = [f for f in fw["exact"] if not f["sku_hint_match"]]
         if other:
             L.append("  Same version, other SKU: " + ", ".join(fw_file(f["name"]) for f in other))
         if not fw["exact"] and not fw["nearest"]:
@@ -248,3 +282,98 @@ def text_plan(analysis):
         for n in p["notes"]:
             L.append("  - " + n)
     return "\n".join(L)
+
+
+SKU_NAMES = {"COR": "Corporate (COR)", "CON": "Consumer (CON)", "SLM": "Slim (SLM)", "1.5MB": "1.5MB (Consumer)",
+             "5MB": "5MB (Corporate / AMT)", "5MB_MB": "5MB Mobile (AMT)", "5MB_DT": "5MB Desktop (AMT)"}
+
+
+def name_sku(name):
+    """SKU named in a downloaded file's name (ME Analyzer repository naming). Used only to point
+    out a name that disagrees with the firmware inside; the SKU itself is read from the bytes."""
+    for pat, tok in ((r"_5MB_MB_", "5MB_MB"), (r"_5MB_DT_", "5MB_DT"), (r"_5MB_", "5MB"), (r"_1\.5MB_", "1.5MB")):
+        if re.search(pat, name, re.I):
+            return tok
+    m = re.search(r"_(CON|COR|SLM)_", name, re.I)
+    return m.group(1).upper() if m else None
+
+
+def _sku_label(token, plat):
+    return SKU_NAMES.get(token, token) + (", %s platform" % plat if plat else "")
+
+
+def check_candidate(analysis, name, data):
+    """Judge a downloaded ME file for this board by the firmware inside it (never by its name
+    or size), with the same rules as the browser's checkCandidate(). Returns a dict with ok,
+    notes, the ME region bytes to use and the SKU read from the file. Not a compatibility
+    proof: a matching file is still a candidate, and the board's own dump stays the reference."""
+    from .me import MeRegion
+    from .ifd import FlashDescriptor
+    from .util import human
+    data = bytes(data)
+    ifd = analysis.ifd if analysis.ifd is not None and analysis.ifd.valid else None
+    region = ifd.region("ME") if ifd else None
+    size = region.size if region else (len(analysis.data) if analysis.me else 0)
+    if len(data) > 0x1000:
+        # a full SPI image: judge only its ME region
+        f = FlashDescriptor(data)
+        rr = f.region("ME") if f.valid else None
+        if rr and rr.end <= len(data):
+            data = data[rr.base:rr.end]
+    cand = MeRegion(data)
+    need = max(len(data.rstrip(b"\xff")), cand.fw_end or 0)
+    board = analysis.me
+    notes, ok = [], True
+    ci = cand.sku_info if cand.version else {}
+    fsk = None
+    if cand.version and ci.get("type") and "TXE" not in cand.family:
+        fsk = {"token": ci["type"], "plat": ci.get("platform"), "src": ci.get("source") or "firmware"}
+        if cand.version[0] <= 10 and not ci.get("token"):
+            fsk = None
+    bi = board.sku_info if board and board.version else {}
+    btok = bi.get("type") if bi.get("token") else None
+    named = name_sku(name)
+    if not cand.version:
+        ok = False
+        notes.append("No ME firmware found in this file.")
+    elif board and board.version and cand.version[0] != board.version[0]:
+        ok = False
+        notes.append("Wrong generation: the file is %s, the board runs %s." % (cand.family, board.family))
+    elif board and board.version and cand.version[1] != board.version[1]:
+        notes.append("Different minor line (%s vs %s); usually wrong for this chipset." % (cand.version_str, board.version_str))
+    elif board and board.version_str == cand.version_str:
+        notes.append("Same version as the board (%s)." % cand.version_str)
+    else:
+        notes.append("Same line, different build (%s vs the board's %s). Flashing it updates the ME."
+                     % (cand.version_str, board.version_str if board else "?"))
+    if cand.version:
+        if fsk and named and named.split("_")[0] != fsk["token"].split("_")[0]:
+            notes.append("The file name says %s, but the firmware inside is %s. Going by the firmware."
+                         % (SKU_NAMES.get(named, named), _sku_label(fsk["token"], fsk["plat"])))
+        if not btok:
+            ok = False
+            notes.append("This board's SKU could not be read from the dump, so no file can be confirmed. "
+                         "Check it with ME Analyzer.")
+        elif not fsk:
+            ok = False
+            notes.append("The SKU could not be read from this file's firmware, so it can't be confirmed for this board.")
+        elif btok != fsk["token"]:
+            ok = False
+            notes.append("SKU mismatch: the file is %s, this board's ME is %s." % (_sku_label(fsk["token"], fsk["plat"]),
+                                                                                  bi.get("label") or btok))
+        elif bi.get("platform") and fsk["plat"] != bi.get("platform"):
+            ok = False
+            notes.append("Platform mismatch: the file is built for %s, this board is PCH-%s."
+                         % ("PCH-" + fsk["plat"] if fsk["plat"] else "an unrecorded platform", bi["platform"]))
+        else:
+            notes.append("SKU matches (%s, read from the file's %s)." % (_sku_label(fsk["token"], fsk["plat"]), fsk["src"]))
+    if size:
+        if need > size:
+            ok = False
+            notes.append("Too big: %s of data for a %s region." % (human(need), human(size)))
+        elif len(data) > size:
+            notes.append("Fits after trimming %s of empty padding." % human(len(data) - size))
+        else:
+            notes.append("Fits the %s region%s." % (human(size), " (the rest is padded with FF)" if len(data) < size else ""))
+    return {"name": name, "ok": ok, "notes": notes, "data": data, "sku": fsk,
+            "sha256": hashlib.sha256(data).hexdigest(), "compatibility_verified": False}

@@ -300,3 +300,28 @@ build_windows.bat   build .exe             run_gui.bat   run GUI with Python
 make_test_images.py synthetic test dumps   selftest.py   end-to-end tests
 samples/            generated test images + a sample HTML report
 ```
+
+### Development branch: validated boundaries and separate outputs
+
+The `enhancement/firmware-validation` branch adds read-only container/AMD diagnostics,
+UEFI/ME bounds checks and stricter firmware-candidate handling. It is not a validated
+stable release. Exact filename or checksum matches do not prove donor compatibility.
+ME donor transplantation is refused until the required platform/SKU/security-version,
+IUP and OEM-configuration evidence can be established. Other repair/write paths still
+require the remaining validation milestones.
+
+New CLI workflows preserve every byte and require fresh output paths:
+
+```sh
+python3 desktop/biostool.py join-chips first.bin second.bin --out combined.bin
+python3 desktop/biostool.py split-chips combined.bin --manifest combined.bin.layout.json --out-dir split-output
+python3 desktop/biostool.py extract-oem update.zip --out-dir extracted-output
+```
+
+Provide chip files in independently verified address order. The join/split manifest
+records offsets, sizes and SHA-256 values; it does not infer board wiring or chip order.
+No padding is trimmed. ZIP/gzip and known capsule extraction is bounded and records
+provenance. Extracted payloads are not authenticated or flash-ready. RAR/7z and executable
+OEM packers are not supported by this extractor, and OEM programs are never executed.
+Reports and repaired images now refuse existing output filenames, including paths or
+links to the input. Choose a fresh filename when repeating a job.

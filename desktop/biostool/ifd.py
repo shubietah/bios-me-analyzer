@@ -86,11 +86,16 @@ class FlashDescriptor:
         self.flcomp = u32(d, self.fcba)
         read_freq = (self.flcomp >> 17) & 7
         self.read_freq = SPI_FREQ.get(read_freq, "unknown(%d)" % read_freq)
-        self.comp_density = [self._density(self.flcomp & 0xF), self._density((self.flcomp >> 4) & 0xF)]
         if read_freq == 0:
             self.version = 1
         else:
             self.version = 2
+        # Component density: 3 bits per chip on IFD v1 (ICH8 .. 9-series PCH),
+        # 4 bits per chip on IFD v2 (100-series PCH and later).
+        if self.version == 1:
+            self.comp_density = [self._density(self.flcomp & 0x7), self._density((self.flcomp >> 3) & 0x7)]
+        else:
+            self.comp_density = [self._density(self.flcomp & 0xF), self._density((self.flcomp >> 4) & 0xF)]
 
         # regions
         max_regions = 16 if self.version == 2 else 8
@@ -118,6 +123,10 @@ class FlashDescriptor:
         return table.get(v)
 
     # ------------------------------------------------------------------
+    def components(self):
+        """Declared chip sizes, in chip-select order (None where undecodable)."""
+        return self.comp_density[:self.nc] if self.valid else []
+
     def region(self, name):
         for r in self.regions:
             if r.name == name and r.used:

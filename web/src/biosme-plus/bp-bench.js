@@ -29,8 +29,13 @@
     if (A.meFile) { add("INFO", "ME region file", human(n) + " Intel ME region (not a full chip read), so the read-quality and flash-chip-size checks don't apply. See the ME Analyzer."); return R; }
     // whole-file blank
     if (isBlank(d)) { add("FAIL", "Blank read", "Every byte is " + hx(d[0], 2) + ". The programmer read nothing: check the clip, the chip orientation (pin 1 dot) and the voltage, then read again.", "reread"); return R; }
+    // EC / KBC firmware (the EC firmware tab's own test): EC chips and e-flash come in their own sizes (64 KB,
+    // 128 KB...), so the BIOS flash-chip size and mirrored-read checks here don't apply. The EC tab checks those.
+    const ecLike = /\bEC\b/i.test(A.kind || "") || (n <= 0x40000 && !(A.amdEfs >= 0) && !(A.ifd && A.ifd.valid) && !A.me);
+    if (ecLike) add("INFO", "EC firmware", human(n) + " looks like EC / keyboard-controller firmware, not a BIOS chip read. EC chips have their own sizes, so the BIOS chip-size check doesn't apply here; the EC firmware tab checks its size, mirrored reads and blank blocks.");
     // size
-    if (REAL_SIZES.includes(n)) add("PASS", "Size", human(n) + " = " + (n * 8 / 1048576) + " Mbit, a real chip size.");
+    if (ecLike) { /* checked on the EC firmware tab */ }
+    else if (REAL_SIZES.includes(n)) add("PASS", "Size", human(n) + " = " + (n * 8 / 1048576) + " Mbit, a real chip size.");
     else if (COMBO_SIZES.includes(n)) add("INFO", "Size", human(n) + " is two chips joined (for example 8 MB + 4 MB). Split it before writing (Two chips tab).");
     else {
       // standard chip size plus a small header or footer the dumper added (e.g. 16 MB + 4 KB)?
@@ -53,7 +58,14 @@
     // 16 MB cut off from a 32 MB chip (3-byte addressing): descriptor says bigger
     if (A.ifd && A.ifd.valid) {
       const maxEnd = Math.max(...A.ifd.regions.filter((r) => r.used).map((r) => r.end));
-      if (maxEnd > n) add("FAIL", "Read too short", "The flash descriptor maps regions up to " + human(maxEnd) + " but the file is " + human(n) + "." + (n === 16777216 ? " Chips over 16 MB need 4-byte addressing: use a programmer program that supports it (NeoProgrammer, flashrom) and read again." : " Read the whole chip again with the right size selected."), "reread");
+      // Boards with two SPI chips: a read of chip 1 alone is a normal, complete read of that chip. The
+      // descriptor maps the BIOS region onto chip 2, so it is past the end of this file. Say so instead of
+      // calling it a short read (and don't run the reset-vector / BIOS-region checks on bytes it can't hold).
+      const CL = maxEnd > n ? chipLayout(A) : null;
+      if (CL && CL.nc === 2 && CL.s1 && CL.s2 && (n === CL.s1 || (n > CL.s1 && n - CL.s1 <= 0x20000 && d.subarray(CL.s1).every((x) => x === 0xFF)))) {
+        A._rcChip1 = true;
+        add("WARN", "Chip 1 of 2", "The flash descriptor says this board has two flash chips (chip 1 = " + human(CL.s1) + ", chip 2 = " + human(CL.s2) + "). This file is a complete read of chip 1; the regions up to " + human(maxEnd) + " continue on chip 2. Read chip 2 too and join the two reads (Two chips tab) before you analyse or repair. Write each chip back on its own.");
+      } else if (maxEnd > n) add("FAIL", "Read too short", "The flash descriptor maps regions up to " + human(maxEnd) + " but the file is " + human(n) + "." + (n === 16777216 ? " Chips over 16 MB need 4-byte addressing: use a programmer program that supports it (NeoProgrammer, flashrom) and read again." : " Read the whole chip again with the right size selected."), "reread");
     } else {
       // descriptor shifted by a byte or two = bad contact/timing
       for (let o = 0; o < 0x40; o++) if (o !== 0x10 && o !== 0 && u32(d, o) === 0x0FF0A55A) { add("FAIL", "Shifted data", "The flash descriptor signature is at " + hx(o) + " instead of 0x10. The data is shifted, which points to a bad clip contact or too fast a read speed.", "reread"); break; }
@@ -85,6 +97,8 @@
       else if (D.amd) add("INFO", "Reset vector", "AMD platform: the CPU is brought up by the PSP, not a top-of-flash x86 reset vector, so an empty top here is normal and isn't a bad read.");
       else if (biosR && !biosTopmost) add("INFO", "Reset vector", "The BIOS region isn't the top region of this flash, so the x86 reset vector isn't at its end. Check skipped.");
       // Apple / non-PC / unknown: no reset-vector row (the device card already explains the type).
+    } else if (biosR && biosR.end > n) {
+      add("INFO", "Reset vector", "The BIOS region ends at " + hx(biosR.end, 8) + ", past the end of this " + human(n) + " file, so the CPU start code isn't in it. Check skipped.");
     } else if (A.ifd && A.ifd.valid || A.kind.startsWith("BIOS/UEFI")) {
       const rvEnd = biosR ? biosR.end : n; const top = rvEnd - 16; const c = d[top];
       const where = biosR && biosR.end !== n ? "end of the BIOS region" : "top of the chip";
@@ -95,7 +109,7 @@
     }
     // big blank holes inside the BIOS region
     const br = BP.region(A, "BIOS");
-    if (br) {
+    if (br && br.end <= n) {
       const fr = fillRatio(d, br.base, br.end);
       if (fr < 0.02) add("FAIL", "BIOS region empty", "The BIOS region is " + (fr * 100).toFixed(1) + "% filled. It was erased or not read.", "reread");
       else {
@@ -326,6 +340,8 @@
     el.innerHTML = h;
   };
   BP.chipInfo = chipInfo;
+  // The same naming rules, exported for the desktop app (tools/export_chip_db.js writes desktop/biostool/chips_db.json).
+  BP.CHIP_RULES = { CHIP_FAMILIES, MAKER_PREFIX, JEDEC_MAKERS, JEDEC_TYPES, SIZE_FROM_MBIT, PKG };
 
   // =====================================================================
   // 3. Two chips: split and join
@@ -355,15 +371,50 @@
   BP.splitChips = async function () { const A = CUR, L = chipLayout(A); const b = BP.base(A);
     const m1 = await BP.save(A.data.slice(0, L.s1), b + ".chip1_" + (L.s1 / 1048576) + "MB.bin"); const m2 = await BP.save(A.data.slice(L.s1), b + ".chip2_" + ((A.size - L.s1) / 1048576) + "MB.bin"); alert(m1 + "\n" + m2); };
   function hasIfd(d) { return d.length > 0x20 && (u32(d, 0x10) === 0x0FF0A55A || u32(d, 0) === 0x0FF0A55A); }
-  async function joinTwo(a, b) {
-    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
-    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
-    return { out, order: [first.name, second.name], ok: hasIfd(first.d) };
+  // Declared chip sizes from a descriptor chip (IFD v1: 3-bit densities, v2: 4-bit), same rules as chipLayout().
+  function declaredSizes(d) {
+    const s = u32(d, 0x10) === 0x0FF0A55A ? 0x10 : 0; const flmap0 = u32(d, s + 4);
+    const fcba = (flmap0 & 0xFF) << 4, nc = ((flmap0 >>> 8) & 3) + 1; if (!fcba || fcba + 4 > d.length) return null;
+    const flcomp = u32(d, fcba), v2 = ((flcomp >>> 17) & 7) !== 0;
+    const c = v2 ? [flcomp & 0xF, (flcomp >>> 4) & 0xF] : [flcomp & 7, (flcomp >>> 3) & 7];
+    return c.slice(0, nc).map((x) => DENS[x] || null);
   }
-  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }); await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
+  // Check two reads against the descriptor before joining: a chip with extra or missing bytes shifts every
+  // region after the joint. Only trailing bytes past the declared size that are all 0xFF may be removed, and
+  // only when the user agrees. Nothing is trimmed silently.
+  function joinCheck(first, second) {
+    const r = { ok: false, problems: [], pad: null };
+    if (!hasIfd(first.d)) { r.problems.push("Neither file starts with a flash descriptor, so sizes and order can't be checked."); return r; }
+    const dec = declaredSizes(first.d);
+    if (!dec || dec.length !== 2 || !dec[0] || !dec[1]) { r.problems.push("The descriptor does not declare two chips" + (dec ? " (it declares " + dec.length + ")" : "") + "."); return r; }
+    [first, second].forEach((c, i) => {
+      const want = dec[i];
+      if (c.d.length > want) {
+        let ff = true; for (let k = want; k < c.d.length; k++) if (c.d[k] !== 0xFF) { ff = false; break; }
+        r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, " + (c.d.length - want).toLocaleString() + " more than the " + human(want) + " the descriptor declares" + (ff ? " (the extra bytes are all 0xFF)" : "") + ".");
+        if (ff && !r.pad) r.pad = { chip: i, keep: want, extra: c.d.length - want }; else if (!ff) r.pad = false;
+      } else if (c.d.length < want) { r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, smaller than the " + human(want) + " declared — incomplete read."); r.pad = false; }
+    });
+    r.ok = !r.problems.length; return r;
+  }
+  async function joinTwo(a, b, allowStrip) {
+    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
+    let chk = joinCheck(first, second), stripped = null;
+    if (!chk.ok && chk.pad && allowStrip && allowStrip(chk)) {
+      const c = [first, second][chk.pad.chip]; const cut = { name: c.name, d: c.d.subarray(0, chk.pad.keep) };
+      if (chk.pad.chip === 0) first = cut; else second = cut; stripped = chk.pad; chk = joinCheck(first, second);
+    }
+    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
+    return { out, order: [first.name, second.name], ok: hasIfd(first.d), check: chk, stripped };
+  }
+  BP.joinCheck = joinCheck; BP.declaredSizes = declaredSizes;
+  function askStrip(chk) { return confirm(chk.problems.join("\n") + "\n\nRemove the " + chk.pad.extra + " trailing 0xFF byte(s) past the declared chip size and join? Your original files are not changed."); }
+  function refuseJoin(j) { alert("Not joined — the chips don't match the flash descriptor:\n\n" + j.check.problems.join("\n") + "\n\nChips joined with the wrong size or order shift every region after the joint."); }
+  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }, askStrip); if (!j.check.ok) { refuseJoin(j); return; } await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   // One-click combine of the current chip with the file opened just before it (1.6.9 auto-combine offer on the Analyze tab).
   BP.combinePrev = async function () { const A = CUR, P = window.PREV_DUMP; if (!A || !P || !P.data) { alert("The previous file is no longer available — use the Two chips tab to pick it."); return; }
-    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data });
+    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data }, askStrip);
+    if (!j.check.ok) { refuseJoin(j); return; }
     await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   BP._joinPending = null;
   BP.joinAnyGo = async function () { const j = BP._joinPending; if (!j) return; await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
@@ -384,8 +435,9 @@
         return;
       }
     }
-    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 });
+    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 }, askStrip);
     if (!j.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox>Neither file starts with a flash descriptor, so the order can't be checked. Joined in the order picked.</div>"; }
+    else if (!j.check.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox><b>Not joined.</b> " + j.check.problems.map(esc).join(" ") + " Chips joined with the wrong size shift every region after the joint.</div>"; return; }
     await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
 
   // =====================================================================

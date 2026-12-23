@@ -85,9 +85,9 @@ def main():
     rd = repair.disable_me(an)
     check(rd.changed, "ME disable (HAP) applied")
 
-    print("10. Transplant ME from donor (same size)")
+    print("10. Identical ME donor produces no redundant output")
     rt = repair.transplant_region(Analysis("x", read("good_16mb.bin")), "ME", read("no_password.bin"))
-    check(rt.changed, "ME transplant succeeded")
+    check(not rt.changed and rt.data == an.data, "identical ME region preserved")
 
     print("11. Reports render + branding")
     h = report.html_report(an)

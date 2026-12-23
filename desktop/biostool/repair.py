@@ -78,9 +78,27 @@ def transplant_region(an, region_name, donor_bytes):
     if not dr:
         log.append("Donor has no %s region." % region_name)
         return RepairResult(bytes(buf), log, False)
+    for label, image, region in (("Target", an, r), ("Donor", donor, dr)):
+        if not (0 <= region.base < region.end <= len(image.data)):
+            log.append(label + " region exceeds image bounds; transplant refused.")
+            return RepairResult(bytes(buf), log, False)
+        for other in image.ifd.used_regions():
+            if other.index != region.index and region.base < other.end and other.base < region.end:
+                log.append(label + " region overlaps " + other.name + "; transplant refused.")
+                return RepairResult(bytes(buf), log, False)
     if dr.size != r.size:
         log.append("Size mismatch: target %s=0x%X, donor=0x%X. Refusing (would corrupt layout). "
                    "Use a donor from the same board/BIOS version." % (region_name, r.size, dr.size))
+        return RepairResult(bytes(buf), log, False)
+    if an.data[r.base:r.end] == donor.data[dr.base:dr.end]:
+        log.append("Donor region is already byte-identical; no output needed.")
+        return RepairResult(bytes(buf), log, False)
+    if region_name == "ME":
+        # The current parser cannot prove SKU/platform/security-version and OEM
+        # configuration compatibility. Matching sizes/versions do not fill this
+        # evidence gap. Keep donor operations closed until supported evidence is
+        # parsed and independently validated, rather than silently transplanting.
+        log.append("ME donor compatibility is unverified: platform, SKU, SVN/VCN, IUP dependencies and OEM configuration must be established. Transplant refused; generation-specific FIT reconstruction and validation are required.")
         return RepairResult(bytes(buf), log, False)
     if region_name == "GbE":
         log.append("WARNING: GbE holds the board-unique MAC address. Transplanting will change the MAC.")
@@ -141,14 +159,22 @@ def clean_me_data(an):
     for name in names:
         e = an.me.entry(name)
         if e:
-            s = me_base + e.offset
+            s = me_base + an.me.entry_start(e)
             end = min(s + e.length, limit)
+            if end - s != e.length:
+                log.append("Can't clean the ME data: %s runs past the end of the ME region." % name)
+                return RepairResult(bytes(_copy(an)), log, False)
             buf[s:end] = b"\xff" * (end - s)
-            log.append("Cleared %s (0x%X bytes at 0x%X) - the ME rebuilds it on first boot." % (name, e.length, e.offset))
+            log.append("Cleared %s (0x%X bytes at image 0x%X) - the ME rebuilds it on first boot." % (name, e.length, s))
             changed = True
     if changed:
         an.me.fix_fpt_checksum(buf, me_base)
         log.append("Recomputed ME $FPT checksum.")
+        if mj >= 11:
+            log.append("WARNING (CSME %d): this clean also removes the OEM FIT configuration kept in MFS. "
+                       "ME Analyzer then reads the region as an Update image without FIT settings. If the "
+                       "board needs its OEM settings, rebuild the region with Intel FIT from the stock RGN "
+                       "instead, and keep your original dump." % mj)
         if 6 <= mj <= 10:
             log.append("ME %d: if the board still reports ME errors after flashing, rebuild the region from the "
                        "stock RGN with Intel FITC, which also re-applies the OEM settings." % mj)
@@ -166,7 +192,12 @@ def me_cleaner_full(an, keep_data=False):
     log = []
     buf = _copy(an)
     if not an.me or an.me.layout != "FPT":
-        log.append("No $FPT ME region - cannot run me_cleaner clean.")
+        if an.me and an.me.layout_table:
+            log.append("This CSME 12+ region uses a CSE layout table: its code partitions sit in boot "
+                       "partitions outside the $FPT, so this me_cleaner-style clean is not supported here. "
+                       "Rebuild the region with Intel FIT for this platform.")
+        else:
+            log.append("No $FPT ME region - cannot run me_cleaner clean.")
         return RepairResult(bytes(buf), log, False)
     me_base = an.ifd.region("ME").base if (an.ifd and an.ifd.valid and an.ifd.region("ME")) else 0
     fpt = me_base + an.me.fpt_off

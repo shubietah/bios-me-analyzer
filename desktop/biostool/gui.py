@@ -1,5 +1,6 @@
 """Tkinter GUI for BIOS-ME Toolkit (ships with Python on Windows)."""
 import os
+import sys
 import threading
 import webbrowser
 
@@ -387,13 +388,17 @@ def main():
     if tk is None:
         print("Tkinter is not available in this Python. On Windows it ships with the standard "
               "python.org installer. Error: %s" % _IMPORT_ERR)
-        return
+        raise SystemExit(1)
     root = tk.Tk()
     try:
         ttk.Style().theme_use("clam")
     except Exception:
         pass
     App(root)
+    # Native packaging check: construct the actual GUI, then exit normally.
+    # Does not open a firmware file or perform any repair operation.
+    if "--smoke-test" in sys.argv[1:]:
+        root.after(500, root.destroy)
     root.mainloop()
 
 

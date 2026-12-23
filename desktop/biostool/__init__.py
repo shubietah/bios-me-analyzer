@@ -1,5 +1,5 @@
 """BIOS / Intel ME Toolkit - analyze, test, compare and repair SPI flash dumps."""
-__version__ = "2.0.4"
+__version__ = "2.0.5rc1"
 BRAND = "Shubietah"
 APP_NAME = "Shubietah BIOS-ME Toolkit"
 TAGLINE = "Shubietah™ BIOS-ME Toolkit"

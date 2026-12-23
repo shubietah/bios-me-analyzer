@@ -1,0 +1,70 @@
+name: Standalone development binaries
+
+on:
+  push:
+    branches: [enhancement/firmware-validation]
+    paths:
+      - '.github/workflows/build-binaries.yml'
+      - 'tools/build_standalone.py'
+      - 'desktop/biostool/**'
+      - 'desktop/biostool.py'
+      - 'desktop/biostool_gui.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows-x64, os: windows-2022, python: '3.11', arch: x64, pyi: '6.17.0', hooks: '2025.10'}
+          - {target: windows7-x64, os: windows-2022, python: '3.8.10', arch: x64, pyi: '5.13.2', hooks: '2023.9'}
+          - {target: windows7-x86, os: windows-2022, python: '3.8.10', arch: x86, pyi: '5.13.2', hooks: '2023.9'}
+          - {target: linux-x64, os: ubuntu-22.04, python: '3.11', arch: x64, pyi: '6.17.0', hooks: '2025.10'}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
+      - name: Install packaging dependencies
+        run: python -m pip install "pyinstaller==${{ matrix.pyi }}" "pyinstaller-hooks-contrib==${{ matrix.hooks }}"
+      - name: Native parser regression checks
+        run: python desktop/test_cse_structures.py
+      - name: Build Windows binaries and verify GUI startup
+        if: runner.os == 'Windows'
+        run: python tools/build_standalone.py --target ${{ matrix.target }} --gui-smoke
+      - name: Install virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb python3-tk
+      - name: Build Linux binaries and verify GUI startup
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/build_standalone.py --target linux-x64 --gui-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Publish development prerelease without replacing stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v2.0.5-rc1
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false --title "BIOS-ME Toolkit 2.0.5 RC1 — standalone builds" --notes "GUI and CLI binaries with the CSME layout-table parser. Windows 7 packages are experimental targets built with Python 3.8.10; Windows 7 runtime compatibility is NOT verified. Other packages pass startup on their build hosts. See per-archive BUILD-INFO.json and SHA-256 files. Existing stable v2.0.4 is retained. Private BIOS files are not included."
+          gh release upload "$tag" release-artifacts/*

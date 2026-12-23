@@ -16,6 +16,16 @@ it works stand-alone.
 
 ---
 
+## What's new in 2.1.0 (23 Dec 2026)
+
+- **Guided repair.** `biostool smart-repair` and the Guided repair box on the Repair tab: read check, diagnosis, stock ME check, preview, a new file only after it verifies, and a report. It only offers fixes the checks call for.
+- **Is this a good programmer read?** Read quality checks in every report, `check-read`, `compare-reads` (2 or 3 reads, with a majority-vote file from 3), `verify-write` (the file you wrote against a read-back), and `chip` (chip lookup with voltage, size and programmer settings for 340 chips).
+- **Fewer false alarms.** A complete read of chip 1 on a two-chip board is now "Chip 1 of 2", not a bad read; EC dumps no longer fail the BIOS chip-size check; EC dumps are no longer called corrupted; HP/Insyde NVRAM stores are read correctly.
+- **ME fixes.** The ME SKU and platform are read from the firmware, not guessed from the size. Downloaded ME files are judged by the firmware inside them (`check-me-file`). ME data cleaning and the ME partition map use the right offsets on CSME 12+. "Fix ME checksum" now writes the right byte on CSME 12+.
+- **Two-chip boards.** `join-chips` checks the chip sizes and order against the flash descriptor and can strip programmer padding.
+- **Board identity** (serial, UUID, model, MAC) is shown in the desktop app too.
+- Runs on Python 3.8 (the last Python for Windows 7) up to 3.13; the tests pass on 3.8 and 3.12.
+
 ## What's new in 1.6.9 (27 Nov 2026)
 
 - **Combine two-chip reads in one click.** Open chip 1 (the one with the descriptor) and then chip 2 (or the other way round); when the tool sees a two-chip layout it offers a "Combine with <previous file> as chip 2" button right on Analyze, so you don't have to go to the Two chips tab and pick the file again.
@@ -231,6 +241,13 @@ biostool analyze  <image> [--html report.html] [--json out.json]
 biostool test     <image> [-v]          # exit code: 0 PASS, 1 WARN, 2 FAIL
 biostool compare  <image_a> <image_b>
 biostool rebuild  <image>               # ME download links + rebuild steps
+biostool check-me-file <dump> <me files...>  # judge downloaded ME files by their firmware
+biostool smart-repair <image> [--me-file f] [--fix a,b --out new.bin] [--report r.json]
+biostool check-read <image...>          # is this a good programmer read?
+biostool compare-reads a.bin b.bin [c.bin] [--majority out.bin]
+biostool verify-write written.bin readback.bin
+biostool chip <marking or JEDEC ID>     # voltage, size, programmer settings
+biostool join-chips chip1.bin chip2.bin --out full.bin [--strip-padding]
 biostool batch    <folder>              # scan many dumps
 biostool repair   <image> <op> [--out file] [--donor d.bin --region ME]
      op = me-checksum | unlock-descriptor | disable-me |

@@ -108,8 +108,8 @@ def main():
     check("1.8 V adapter" in chips.text("GD25LQ64C"), "1.8 V chip: use the 1.8 V adapter")
 
     node = shutil.which("node")
-    if not node:
-        print("skip chip data/lookup parity: Node.js not installed")
+    if not node or not os.path.exists(os.path.join(ROOT, "tools", "export_chip_db.js")):
+        print("skip chip data/lookup parity: needs Node.js and the repository's tools/ folder")
     else:
         tmp = os.path.join(HERE, "_chips_db_check.json")
         subprocess.run([node, os.path.join(ROOT, "tools", "export_chip_db.js"), tmp], check=True, capture_output=True)

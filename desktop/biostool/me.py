@@ -294,11 +294,17 @@ class MeRegion:
         self.checksum_ok, self.checksum_info = self.verify_fpt_checksum()
 
     def _ck_ranges(self):
+        """Checksum ranges to try; the first is the canonical one for this header (as the browser picks it):
+        HeaderLength 0x30 (ME 2-10, ROM bypass in front) sums [o-0x10, o+0x20]; HeaderLength 0x20
+        (CSME 11+, including a CSME 12+ data-partition $FPT behind a layout table) sums [o, o+0x20].
+        The canonical range is also the one a fix writes over when no range matches."""
         o = self.fpt_off
-        r = []
-        if o >= 0x10:
-            r.append((o - 0x10, o + 0x20))   # ROM bypass + header, as me_cleaner sums it
-        r.append((o, o + 0x20))
+        bypass = (o - 0x10, o + 0x20) if o >= 0x10 else None
+        header = (o, o + 0x20)
+        if self.fpt_hlen == 0x30 and bypass:
+            r = [bypass, header]
+        else:
+            r = [header] + ([bypass] if bypass and not self.layout_table else [])
         if self.fpt_hlen not in (0x20, 0x30):
             r.append((o, o + self.fpt_hlen))
         return r

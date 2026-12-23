@@ -99,6 +99,28 @@ def cmd_chip(a):
     return 0
 
 
+def cmd_smart_repair(a):
+    from . import smart_repair as sr
+    an = Analysis(a.image, _read(a.image))
+    me_files = [(p, _read(p)) for p in (a.me_file or [])]
+    fixes = [f for f in (a.fix or "").split(",") if f]
+    if not fixes:
+        P = sr.plan(an, me_files)
+        print(sr.text(P))
+        if a.report:
+            _save(a.report, sr.report_json(P).encode(), inputs=(a.image,))
+        return 2 if P["stop"] else 0
+    if not a.out:
+        raise ValueError("--out is required with --fix (the input is never changed)")
+    res, data = sr.apply(an, fixes, me_files)
+    print(sr.text(res))
+    if data is not None:
+        _save(a.out, data, inputs=(a.image,) + tuple(a.me_file or ()))
+    if a.report:
+        _save(a.report, sr.report_json(res).encode(), inputs=(a.image,))
+    return 0 if data is not None else 2
+
+
 def cmd_rebuild(a):
     an = Analysis(a.image, _read(a.image))
     print(rebuildmod.text_plan(an))
@@ -335,6 +357,14 @@ def build_parser():
     s = sub.add_parser("chip", help="look up a flash chip by marking or JEDEC ID: voltage, size, programmer settings")
     s.add_argument("query", nargs="+")
     s.set_defaults(func=cmd_chip)
+
+    s = sub.add_parser("smart-repair", help="guided repair: read check, diagnose, check stock ME, preview, write a new file, verify")
+    s.add_argument("image")
+    s.add_argument("--me-file", action="append", help="stock ME region file to check (repeatable)")
+    s.add_argument("--fix", help="comma list of fixes to apply: me-checksum, stock-me, clean-me, clear-password")
+    s.add_argument("--out", help="new output file (required with --fix)")
+    s.add_argument("--report", help="write the plan / result as JSON")
+    s.set_defaults(func=cmd_smart_repair)
 
     s = sub.add_parser("rebuild", help="show where to download the matching ME file + rebuild steps")
     s.add_argument("image")

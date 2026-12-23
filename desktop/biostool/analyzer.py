@@ -6,6 +6,7 @@ from . import uefi as uefimod
 from . import unlock as unlockmod
 from .identification import identify_container
 from .amd import inspect_amd
+from . import ec as ecmod
 from .util import sha256, md5, entropy, fill_ratio, human, is_blank
 
 COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
@@ -35,6 +36,7 @@ class Analysis:
         self.image_kind = "unknown"
         self.container = identify_container(self.data)
         self.amd = None
+        self.ec = None
         self._run()
 
     # ------------------------------------------------------------------
@@ -71,6 +73,9 @@ class Analysis:
             elif uefimod.EFI_FV_SIG in d[:0x100000]:
                 self.image_kind = "BIOS/UEFI image (no descriptor)"
                 self.bios = uefimod.BiosRegion(d, base_in_image=0)
+            elif ecmod.looks_like_ec(d):
+                self.ec = ecmod.analyze_ec(d)
+                self.image_kind = "EC firmware (%s)" % self.ec["short_name"]
             else:
                 self.image_kind = "Unknown / raw binary"
             if any(entry["checksum_ok"] for entry in self.amd["directories"]):
@@ -81,12 +86,26 @@ class Analysis:
         self._tests()
 
     # ------------------------------------------------------------------
+    def _ec_tests(self):
+        """EC/KBC dump: the same checks and verdict as the browser's EC firmware tab."""
+        A = self.ec
+        chip = A["family_name"] + (" - " + A["chip"] if A["chip"] else "")
+        self._add("EC chip", "INFO", "%s (confidence: %s)" % (chip, {"hi": "high", "med": "medium"}.get(A["confidence"], "low")))
+        for lvl, key, msg in sorted(A["reasons"], key=lambda r: -r[0]):
+            name = "Image size" if key.startswith("r_size") else "EC check"
+            self._add(name, ecmod.LEVELS[lvl], msg)
+        self._add("EC verdict", ("PASS", "WARN", "FAIL")[max(0, A["level"])],
+                  "%s. A file check cannot prove the EC will start on the board; keep the original dump."
+                  % A["verdict"].capitalize())
+
     def _add(self, name, status, detail):
         self.tests.append(Test(name, status, detail))
 
     def _tests(self):
+        if self.ec:
+            self._ec_tests()
         # size sanity
-        if self.size in COMMON_SIZES:
+        elif self.size in COMMON_SIZES:
             self._add("Image size", "PASS", "%s (%d bytes) - standard SPI size" % (human(self.size), self.size))
         else:
             near = min(COMMON_SIZES, key=lambda x: abs(x - self.size))
@@ -135,6 +154,18 @@ class Analysis:
                 self._add("ME $FPT checksum", "PASS", self.me.checksum_info)
             elif self.me.checksum_ok is False:
                 self._add("ME $FPT checksum", "FAIL", self.me.checksum_info + " - repairable")
+            si = getattr(self.me, "sku_info", None) or {}
+            if si.get("token") or si.get("type"):
+                self._add("ME SKU", "INFO", "%s (read from %s%s)" % (
+                    si.get("label") or si.get("token"), si.get("source"),
+                    ", raw %s" % si["raw"] if si.get("raw") else ""))
+            elif self.me.version:
+                self._add("ME SKU", "INFO", "Not recorded in a field this tool reads - confirm SKU/platform with ME Analyzer")
+            nums = [("SVN", getattr(self.me, "svn", None)), ("VCN", getattr(self.me, "vcn", None)),
+                    ("ARB SVN", getattr(self.me, "arb_svn", None))]
+            nums = [(k, v) for k, v in nums if v is not None]
+            if nums:
+                self._add("ME security numbers", "INFO", ", ".join("%s %d" % kv for kv in nums))
             state, _ = self.me.mfs_state()
             self._add("ME data state", "INFO", state)
             for w in self.me.warnings:
@@ -178,8 +209,35 @@ class Analysis:
                 self._add("Region overlap", "FAIL",
                           "%s ends 0x%X past start of %s 0x%X"
                           % (regs[i].name, regs[i].end, regs[i + 1].name, regs[i + 1].base))
+        comps = self.ifd.components() if hasattr(self.ifd, "components") else []
+        declared = sum(c for c in comps if c) if comps and all(comps) else None
+        chip1_only = bool(declared and len(comps) >= 2 and self.size >= comps[0]
+                          and self.size < declared and bytes(self.data[comps[0]:]).count(0xFF) == self.size - comps[0])
+        if comps and all(comps):
+            sizes = " + ".join(human(c) for c in comps)
+            if chip1_only:
+                extra = self.size - comps[0]
+                self._add("Flash chips", "WARN",
+                          "Descriptor declares %d chips (%s = %s). This file is %s, so it holds chip 1 only%s. "
+                          "Read chip 2 as well and join them in order (join-chips) before judging the BIOS or ME."
+                          % (len(comps), sizes, human(declared), human(self.size),
+                             (" plus %d trailing 0xFF bytes past the declared chip size (programmer padding?), which are kept as-is" % extra) if extra else ""))
+            elif declared != self.size:
+                tail = bytes(self.data[declared:]) if self.size > declared else b""
+                self._add("Flash chips", "WARN",
+                          "Descriptor declares %s = %d bytes, but the file is %d bytes%s. Chips joined with extra or "
+                          "missing bytes shift every region after the joint. Nothing is trimmed or padded automatically."
+                          % (sizes, declared, self.size,
+                             (" (the %d extra bytes at the end are all 0xFF)" % len(tail)) if tail and tail.count(0xFF) == len(tail) else ""))
+            elif len(comps) >= 2:
+                self._add("Flash chips", "INFO", "Descriptor declares %d chips (%s); file size matches the combined %s."
+                          % (len(comps), sizes, human(declared)))
         for r in regs:
             if r.end > self.size:
+                if chip1_only and r.end <= declared:
+                    self._add("Region bounds", "INFO",
+                              "%s ends at 0x%X, inside chip 2 (not in this file)" % (r.name, r.end))
+                    continue
                 self._add("Region bounds", "FAIL",
                           "%s limit 0x%X exceeds image size 0x%X - truncated dump"
                           % (r.name, r.end, self.size))

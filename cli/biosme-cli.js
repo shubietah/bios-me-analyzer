@@ -70,7 +70,7 @@ const HELP = `Shubietah BIOS-ME Toolkit — CLI (same engine as www.shubietah.co
   const log = (m) => { if (!o.quiet) process.stderr.write(m + '\n'); };
   log('Shubietah BIOS-ME Toolkit CLI — © 2026 Mohammad Shubietah, MIT license');
 
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath: process.env.BIOSME_CHROMIUM || undefined });
   const page = await (await browser.newContext()).newPage();
   const errs = []; page.on('pageerror', e => errs.push(e.message));
   await page.goto(require('url').pathToFileURL(build).href); await page.waitForTimeout(300);

@@ -15,6 +15,9 @@ sys.path.insert(0, str(ROOT / "desktop"))
 from test_firmware_validation import volume
 from biostool.uefi import BiosRegion
 import test_me_matching
+import test_nvram_vss as vss
+import test_ec
+from biostool import ec as ecmod
 
 
 class BrowserValidation(unittest.TestCase):
@@ -57,7 +60,7 @@ class BrowserValidation(unittest.TestCase):
               ME_REPO_DB.fam.CSME=names.join('|');
               try {
                 const A={data:new Uint8Array(0),size:0x200000,meBase:0,
-                  ifd:{valid:false},_fwSku:null,
+                  ifd:{valid:false},_fwSku:{type:'CON',plat:'LP'},
                   me:{version:[11,8,50,1234],versionStr:'11.8.50.1234',
                     family:'CSME',entries:[],fwEnd:0}};
                 const p=rebuildPlan(A);
@@ -69,6 +72,43 @@ class BrowserValidation(unittest.TestCase):
             for key in result:
                 self.assertEqual(result[key], desktop[key], (names, key))
 
+    def test_nvram_vss_parity(self):
+        cases = [
+            vss.image(vss.store(vss.std_var("Lang", b"eng") + vss.std_var("Timeout", b"\x05\x00"),
+                                size=0xFFFFFFFF))[0],
+            vss.image(vss.store(b"", size=0xFFFFFFFF))[0],
+            vss.image(b"$VSS" + bytes.fromhex("75108078085a750a807809fe750433c040c383f9"))[0],
+            vss.image(vss.store(vss.std_var("Lang", b"eng"), size=0x7FFFFFF0))[0],
+            vss.image(vss.store(vss.auth_var("PK", b"\x01" * 9) + vss.apple_var("boot-args", b"-v")
+                                + vss.intel_var("Setup", b"\x00" * 6) + vss.std_var("Lang", b"eng")))[0],
+            vss.image(vss.store(vss.std_var("Lang", b"eng") + b"\x00\x11" + vss.std_var("Hidden", b"x")))[0],
+        ]
+        for data in cases:
+            desktop = BiosRegion(data, 0x1000)
+            browser = self.page.evaluate("d => scanBios(new Uint8Array(d), 0x1000)",
+                                         list(b"\xff" * 0x1000 + bytes(data)))
+            self.assertEqual([(v["name"], v["offset"], v["dataOff"], v["dataLen"]) for v in browser["variables"]],
+                             [(v.name, v.offset, v.data_off, v.data_len) for v in desktop.variables])
+            self.assertEqual([[f, o, z] for f, o, z in desktop.nvram_stores], browser["stores"])
+            self.assertEqual(browser["warnings"], desktop.warnings)
+
+    def test_ec_check_parity(self):
+        bios_chip = bytearray(b"\xff" * 0x40000)
+        bios_chip[0x20028:0x2002C] = b"_FVH"
+        bad_jump = test_ec.ene_kb9022()
+        bad_jump[0:3] = b"\x02\xf0\x00"
+        cases = [test_ec.ene_kb9022(), test_ec.ene_kb9022(version=False), test_ec.ite(),
+                 test_ec.ite(jump=b"\x41\x00\x00"), test_ec.ite(sig_gap=False), bad_jump,
+                 bytes(test_ec.ene_kb9022()[:0x10000]) * 2, bios_chip, b"\xff" * 0x20000]
+        for data in cases:
+            desktop = ecmod.analyze_ec(bytes(data))
+            browser = self.page.evaluate("""async d => { const A = await ECDEC.analyzeEC('t.bin', new Uint8Array(d));
+              return {level: A.level, fam: A.det && A.det.fam || null, conf: A.det && A.det.conf,
+                      keys: A.reasons.map(r => r.lvl + ':' + r.key)}; }""", list(bytes(data)))
+            self.assertEqual(browser, {"level": desktop["level"], "fam": desktop["family"],
+                                       "conf": desktop["confidence"],
+                                       "keys": ["%d:%s" % (l, k) for l, k, _ in desktop["reasons"]]})
+
     def test_truncated_fpt(self):
         result = self.page.evaluate("""() => {
           const d=new Uint8Array(256);d.set([36,70,80,84],252);
@@ -76,6 +116,43 @@ class BrowserValidation(unittest.TestCase):
         }""")
         self.assertTrue(result["fptBroken"])
         self.assertIn("Truncated FPT header", result["errors"])
+
+    def test_firmware_sku_parity(self):
+        """Browser and desktop read the same SKU fields (values from real dumps)."""
+        import test_cse_structures as t
+        from biostool import cse
+        for raw, major in (("7f5cff0d0a430000", 8), ("e01c11c103220000", 8), ("609a11b113220000", 9),
+                           ("c0ba11f113220000", 10), ("701c000000000000", 6), ("77dcee0000000000", 6),
+                           ("1234567800000000", 6)):
+            blob = t.sku_blob(raw, 3 if major == 6 else 4)
+            want = cse.pre_cse_sku(blob, major)["token"]
+            got = self.page.evaluate("([d, mj]) => (mePreCseSku(new Uint8Array(d), mj) || {}).token || null",
+                                     [list(blob), major])
+            self.assertEqual(got, want, (raw, major))
+        for caps, attrib, ver in ((0xB111BFD0, 0x2610, (11, 6, 25, 1229)), (0xB111BFD0, 0x2610, (11, 0, 0, 1180)),
+                                  (0xB111BFD0 & ~(1 << 8), 0x2010, (12, 0, 20, 1307)),
+                                  (0xB111BFD0, 0x2010, (12, 0, 20, 1307)), (0xB111BFD0 & ~(1 << 9), 0x2000, (14, 5, 0, 1000))):
+            m = t.manifest([t.ext0c(caps, attrib)], version=ver)
+            man = cse.parse_manifest(m, 0)
+            plat = cse.cse_platform(man, ver[0], ver)[0]
+            plat = cse.platform_token(ver[0], ver[1], plat, man["sku_type"]) if plat else None
+            got = self.page.evaluate("([d, v]) => meFwSku(new Uint8Array(d), v)", [list(m), list(ver)])
+            self.assertEqual((got["type"], got["plat"]), (man["sku_type"], plat), ver)
+
+    def test_two_chip_join_check_parity(self):
+        """Browser join check agrees with desktop check_layout (padding, order, short chip)."""
+        import test_multichip as tm
+        from biostool.multichip import check_layout
+        c1, c2 = tm.two_chip_board()
+        cases = [(c1, c2), (c1 + b"\xff" * 64, c2), (c1 + b"\x00" * 64, c2), (c1, c2[:-4096])]
+        for a, b in cases:
+            desk = check_layout([("u1", a), ("u2", b)])
+            web = self.page.evaluate("""([a, b]) => BP.joinCheck({name:'u1', d:new Uint8Array(a)}, {name:'u2', d:new Uint8Array(b)})""",
+                                     [list(a), list(b)])
+            self.assertEqual(web["ok"], desk["ok"])
+            self.assertEqual(bool(web["pad"]), bool(desk["padding"]) and all(
+                r.get("extra_all_ff") for r in desk["chips"] if r.get("extra")))
+        self.assertEqual(self.page.evaluate("d => BP.declaredSizes(new Uint8Array(d))", list(c1[:0x1000])), [0x200000, 0x400000])
 
     def test_no_browser_exceptions(self):
         self.assertEqual(self.errors, [])

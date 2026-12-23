@@ -46,7 +46,7 @@ function diff(a, b, p = '', out = []) {
 (async () => {
   const files = walk(SRC);
   fs.mkdirSync(GOLD, { recursive: true });
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath: process.env.BIOSME_CHROMIUM || undefined });
   let diffs = 0, errs = 0, wrote = 0, missing = 0;
   for (const full of files) {
     const rel = path.relative(SRC, full);

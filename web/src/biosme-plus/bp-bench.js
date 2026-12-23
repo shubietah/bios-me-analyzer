@@ -355,15 +355,50 @@
   BP.splitChips = async function () { const A = CUR, L = chipLayout(A); const b = BP.base(A);
     const m1 = await BP.save(A.data.slice(0, L.s1), b + ".chip1_" + (L.s1 / 1048576) + "MB.bin"); const m2 = await BP.save(A.data.slice(L.s1), b + ".chip2_" + ((A.size - L.s1) / 1048576) + "MB.bin"); alert(m1 + "\n" + m2); };
   function hasIfd(d) { return d.length > 0x20 && (u32(d, 0x10) === 0x0FF0A55A || u32(d, 0) === 0x0FF0A55A); }
-  async function joinTwo(a, b) {
-    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
-    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
-    return { out, order: [first.name, second.name], ok: hasIfd(first.d) };
+  // Declared chip sizes from a descriptor chip (IFD v1: 3-bit densities, v2: 4-bit), same rules as chipLayout().
+  function declaredSizes(d) {
+    const s = u32(d, 0x10) === 0x0FF0A55A ? 0x10 : 0; const flmap0 = u32(d, s + 4);
+    const fcba = (flmap0 & 0xFF) << 4, nc = ((flmap0 >>> 8) & 3) + 1; if (!fcba || fcba + 4 > d.length) return null;
+    const flcomp = u32(d, fcba), v2 = ((flcomp >>> 17) & 7) !== 0;
+    const c = v2 ? [flcomp & 0xF, (flcomp >>> 4) & 0xF] : [flcomp & 7, (flcomp >>> 3) & 7];
+    return c.slice(0, nc).map((x) => DENS[x] || null);
   }
-  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }); await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
+  // Check two reads against the descriptor before joining: a chip with extra or missing bytes shifts every
+  // region after the joint. Only trailing bytes past the declared size that are all 0xFF may be removed, and
+  // only when the user agrees. Nothing is trimmed silently.
+  function joinCheck(first, second) {
+    const r = { ok: false, problems: [], pad: null };
+    if (!hasIfd(first.d)) { r.problems.push("Neither file starts with a flash descriptor, so sizes and order can't be checked."); return r; }
+    const dec = declaredSizes(first.d);
+    if (!dec || dec.length !== 2 || !dec[0] || !dec[1]) { r.problems.push("The descriptor does not declare two chips" + (dec ? " (it declares " + dec.length + ")" : "") + "."); return r; }
+    [first, second].forEach((c, i) => {
+      const want = dec[i];
+      if (c.d.length > want) {
+        let ff = true; for (let k = want; k < c.d.length; k++) if (c.d[k] !== 0xFF) { ff = false; break; }
+        r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, " + (c.d.length - want).toLocaleString() + " more than the " + human(want) + " the descriptor declares" + (ff ? " (the extra bytes are all 0xFF)" : "") + ".");
+        if (ff && !r.pad) r.pad = { chip: i, keep: want, extra: c.d.length - want }; else if (!ff) r.pad = false;
+      } else if (c.d.length < want) { r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, smaller than the " + human(want) + " declared — incomplete read."); r.pad = false; }
+    });
+    r.ok = !r.problems.length; return r;
+  }
+  async function joinTwo(a, b, allowStrip) {
+    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
+    let chk = joinCheck(first, second), stripped = null;
+    if (!chk.ok && chk.pad && allowStrip && allowStrip(chk)) {
+      const c = [first, second][chk.pad.chip]; const cut = { name: c.name, d: c.d.subarray(0, chk.pad.keep) };
+      if (chk.pad.chip === 0) first = cut; else second = cut; stripped = chk.pad; chk = joinCheck(first, second);
+    }
+    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
+    return { out, order: [first.name, second.name], ok: hasIfd(first.d), check: chk, stripped };
+  }
+  BP.joinCheck = joinCheck; BP.declaredSizes = declaredSizes;
+  function askStrip(chk) { return confirm(chk.problems.join("\n") + "\n\nRemove the " + chk.pad.extra + " trailing 0xFF byte(s) past the declared chip size and join? Your original files are not changed."); }
+  function refuseJoin(j) { alert("Not joined — the chips don't match the flash descriptor:\n\n" + j.check.problems.join("\n") + "\n\nChips joined with the wrong size or order shift every region after the joint."); }
+  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }, askStrip); if (!j.check.ok) { refuseJoin(j); return; } await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   // One-click combine of the current chip with the file opened just before it (1.6.9 auto-combine offer on the Analyze tab).
   BP.combinePrev = async function () { const A = CUR, P = window.PREV_DUMP; if (!A || !P || !P.data) { alert("The previous file is no longer available — use the Two chips tab to pick it."); return; }
-    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data });
+    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data }, askStrip);
+    if (!j.check.ok) { refuseJoin(j); return; }
     await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   BP._joinPending = null;
   BP.joinAnyGo = async function () { const j = BP._joinPending; if (!j) return; await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
@@ -384,8 +419,9 @@
         return;
       }
     }
-    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 });
+    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 }, askStrip);
     if (!j.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox>Neither file starts with a flash descriptor, so the order can't be checked. Joined in the order picked.</div>"; }
+    else if (!j.check.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox><b>Not joined.</b> " + j.check.problems.map(esc).join(" ") + " Chips joined with the wrong size shift every region after the joint.</div>"; return; }
     await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
 
   // =====================================================================

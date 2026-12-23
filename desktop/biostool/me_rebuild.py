@@ -61,17 +61,18 @@ def _db():
 
 
 def sku_token(me):
-    if not me or not me.version:
+    """SKU token read from the firmware ($SKU for ME 2-10, FTPR manifest
+    extension 0x0C for CSME 11+). Region size is not evidence: a 4 MB region
+    can hold 1.5MB firmware, and H/LP never shows in the size. Returns
+    (token, label) where token is e.g. "1.5MB", "5MB_MB" or "CON_LP", or
+    (None, None) when the firmware does not say."""
+    if not me or not getattr(me, "version", None):
         return None, None
-    mj = me.version[0]
-    size = len(me.data)
-    used = getattr(me, "fw_end", 0) or 0
-    if 6 <= mj <= 10:
-        big = used > 0x280000 or size > 0x300000
-        return ("5MB", "5MB (Corporate / AMT)") if big else ("1.5MB", "1.5MB (Consumer)")
-    if mj >= 11:
-        return ("COR", "Corporate (COR)") if size > 0x380000 else ("CON", "Consumer (CON) - confirm H/LP with ME Analyzer")
-    return None, None
+    info = getattr(me, "sku_info", None) or {}
+    tok = info.get("token")
+    if not tok:
+        return None, None
+    return tok, "%s (from %s)" % (info.get("label") or tok, info.get("source") or "firmware")
 
 
 def fw_file(name):
@@ -101,7 +102,10 @@ def find_firmware(me):
     tok, label = sku_token(me)
 
     def sku_ok(f):
-        return bool(tok and tok in f["sku"].split("_"))
+        if not tok:
+            return False
+        parts = f["sku"].split("_")
+        return all(t in parts for t in tok.split("_"))
 
     for item in items:
         item["sku_hint_match"] = sku_ok(item)
@@ -126,7 +130,7 @@ def find_firmware(me):
     key = None if "TXE" in fam else ("ME %d" % mj if mj <= 8 else ("ME %d.%d" % (mj, v[1]) if mj <= 10 else "CSME %d.%d" % (mj, v[1])))
     arch = ME_ARCHIVES.get(key) if key else None
     return {"fam": fam, "sku": tok, "sku_label": label, "exact": exact, "nearest": nearest,
-            "sku_source": "size_hint" if tok else "unknown", "compatibility_verified": False,
+            "sku_source": ((getattr(me, "sku_info", None) or {}).get("source") if tok else "unknown"), "compatibility_verified": False,
             "archive_name": ("%s Repository %s.rar" % (key, arch[1])) if arch else None,
             "archive_url": (MEGA_ME + "/file/" + arch[0]) if arch else (MEGA_TXE if "TXE" in fam else MEGA_ME),
             "db_rev": db.get("rev", "")}
@@ -148,19 +152,21 @@ def _search_url(terms):
 
 
 def guess_sku(me):
-    """Best-effort SKU hint. Confirm with ME Analyzer before downloading."""
-    if not me or not me.version:
+    """Human-readable SKU line for reports. Unknown parts stay unknown."""
+    if not me or not getattr(me, "version", None):
         return None
-    mj = me.version[0]
-    size = len(me.data)
-    bits = []
-    # 1.5MB vs 5MB for ME 6-10; LP vs H / Consumer vs Corporate for CSME 11+
-    if mj <= 10:
-        bits.append("1.5MB" if size <= 2 << 20 else "5MB")
-    else:
-        bits.append("Consumer or Corporate (confirm with MEA)")
-        bits.append("LP (laptop) or H (desktop) - confirm with MEA")
-    return ", ".join(bits)
+    info = getattr(me, "sku_info", None) or {}
+    if info.get("token"):
+        return "%s - read from %s" % (info.get("label") or info["token"], info.get("source"))
+    if info.get("type"):
+        return ("%s, platform (H/LP) not recorded in this firmware - confirm with ME Analyzer"
+                % csemod_name(info["type"]))
+    return "Not readable from this firmware - confirm the SKU with ME Analyzer before downloading"
+
+
+def csemod_name(t):
+    from .cse import CSE_SKU_NAMES
+    return CSE_SKU_NAMES.get(t, t)
 
 
 def rebuild_plan(analysis):

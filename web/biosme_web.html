@@ -574,6 +574,7 @@ en:{
  r_ver:"Version string: {0}",
  r_nover:"No version string found. Not always a problem, but it makes it hard to confirm the file.",
  r_chip_unknown:"The EC chip family could not be recognised from the file.",
+ r_bios_chip:"A UEFI firmware volume starts at {0}, so this file is a BIOS flash chip (for example the second chip of a two-chip board), not EC firmware. Check it in the BIOS analysis instead.",
  r_nocksum:"This EC format has no checksum that can be checked from the file, so the result is based on the signature and the structure.",
  r_ffhole:"{0} empty 4 KB blocks sit in the middle of the code area. Can be normal, but a big hole may be an incomplete write."
 },
@@ -633,6 +634,7 @@ ar:{
  r_ver:"نص الإصدار: {0}",
  r_nover:"لم يتم العثور على نص إصدار. ليست مشكلة دائماً، لكنها تصعّب التأكد من الملف.",
  r_chip_unknown:"تعذر التعرف على نوع شريحة EC من الملف.",
+ r_bios_chip:"يبدأ مجلد برنامج UEFI عند {0}، لذا هذا الملف شريحة BIOS (مثل الشريحة الثانية في لوحة بشريحتين) وليس برنامج EC. افحصه في تحليل BIOS بدلاً من ذلك.",
  r_nocksum:"هذا النوع من برامج EC لا يحتوي على checksum يمكن فحصه من الملف، لذا النتيجة مبنية على التوقيع والبنية.",
  r_ffhole:"{0} كتلة فارغة (4 كيلوبايت) في وسط منطقة الكود. قد يكون طبيعياً، لكن الفراغ الكبير قد يعني كتابة ناقصة."
 }};
@@ -666,16 +668,28 @@ function classifyStrings(list){const g={ver:[],board:[],vendor:[],date:[],other:
 // ---------- family detection ----------
 // ITE eFlash signature: A5 A5 A5 A5 A5 A5 A5 A5 85 12 5A 5A AA xx 55 55 (8-byte A5 run, sometimes 7)
 function findIteSig(d,start=0,end=d.length){const pat=[0x85,0x12,0x5A,0x5A,0xAA];let p=start;
-  while(true){const i=find(d,pat,p,end);if(i<0)return -1;let a=0;for(let k=i-1;k>=Math.max(0,i-8);k--){if(d[k]===0xA5)a++;else break;}if(a>=6)return i-a;p=i+1;}}
+  // The A5 run is followed directly by 85 12 5A 5A AA, or by one chip-specific byte first
+  // (seen as 94 on IT8987E and IT8995 dumps): A5 x7, 94, 85 12 5A 5A AA.
+  const run=k=>{let a=0;for(;k>=0&&a<8&&d[k]===0xA5;k--)a++;return a;};
+  while(true){const i=find(d,pat,p,end);if(i<0)return -1;let a=run(i-1);if(a>=6)return i-a;
+    if(i>=1&&d[i-1]!==0xA5){a=run(i-2);if(a>=6)return i-1-a;}p=i+1;}}
 function findIteSigLoose(d,end){/* damaged signature: A5 run of 6+ followed by something else, in first 4 KB */
   for(let i=0;i<Math.min(end,d.length)-8;i++){if(d[i]===0xA5&&d[i+1]===0xA5&&d[i+2]===0xA5&&d[i+3]===0xA5&&d[i+4]===0xA5&&d[i+5]===0xA5)return i;}return -1;}
 const NPCX=[0x5E,0x4D,0x3B,0x2A];
+// The 8051 core starts at 0x0000: LJMP (02 hh ll), SJMP (80 rr, relative to 0x0002) or AJMP
+// (aaa00001 ll, inside the first 2 KB page). ENE KB9022 dumps start with SJMP to 0x0010 (80 0E),
+// ITE IT8995 dumps with AJMP. Returns the target address, or -1.
+function startJump(d){if(d.length<3)return -1;const op=d[0];
+  if(op===0x02)return (d[1]<<8)|d[2];
+  if(op===0x80)return 2+((d[1]<<24)>>24);
+  if((op&0x1F)===0x01)return ((op>>5)<<8)|d[1];
+  return -1;}
 function detect(d,strs){const txt=strs.map(s=>s.text).join("\n");const hits=[];
   const ite=findIteSig(d,0,Math.min(d.length,0x10000));
   const npcx=find(d,NPCX,0,Math.min(d.length,0x10000));
   let mec=-1,mecTag="";for(const tg of ["PHCM","CSMS"]){const i=find(d,bytes(tg),0,Math.min(d.length,0x10000));if(i>=0){mec=i;mecTag=tg;break;}}
   const chip=(txt.match(/\b(IT8\d{3}[A-Z]?|IT5\d{3}[A-Z]?|KB9\d{2,3}[A-Z]?|KB3\d{3}|NPC[EX]\d{3}[A-Z]?|WPC[E]?\d{3}[A-Z]?|MEC\d{4}[A-Z]?|MEC\d{3})\b/)||[])[1]||"";
-  const s8051=d.length>3&&d[0]===0x02&&((d[1]<<8)|d[2])<d.length&&((d[1]<<8)|d[2])>2;
+  const sj=startJump(d);const s8051=d.length>3&&sj>2&&sj<d.length;
   let fam=null,conf="lo";
   if(ite>=0){fam="ite";conf="hi";}
   else if(npcx>=0||/\bNPC[EX]|\bWPCE|nuvoton|winbond/i.test(txt)){fam="npce";conf=npcx>=0?"hi":"med";}
@@ -704,6 +718,10 @@ async function analyzeEC(name,buf){const d=buf instanceof Uint8Array?buf:new Uin
     if(same&&n>=16*KB){logical=n;if(rep===2)R(1,"r_mirror",human(n));else R(1,"r_mirror4",String(rep));break;}}
   const v=d.subarray(0,logical);
   if(logical!==d.length)A.strs=A.strs.filter(x=>x.off<logical);A.groups=classifyStrings(A.strs);
+  // A BIOS chip saved under an EC name (e.g. chip 2 of a two-chip board): a UEFI firmware volume
+  // header (_FVH at +0x28 of a 4 KB block). The EC checks below would only produce false alarms.
+  for(let o=0;o+0x2C<=v.length;o+=0x1000)if(v[o+0x28]===0x5F&&v[o+0x29]===0x46&&v[o+0x2A]===0x56&&v[o+0x2B]===0x48){
+    A.biosChip=o;R(1,"r_bios_chip",hx(o,4));A.logical=logical;A.blocks=[];return A;}
   // size
   const fs=FAM_SIZES[det.fam]||[];
   if(STD.has(logical)){R(0,"r_size_ok",human(logical),fs.length&&fs.includes(logical/KB)&&det.fam!=="8051"?" ("+t("fam_"+det.fam).split(" (")[0]+")":"");}
@@ -735,9 +753,9 @@ async function analyzeEC(name,buf){const d=buf instanceof Uint8Array?buf:new Uin
     if(e>7.85)R(det.fam==="mec"?1:2,"r_entropy",e.toFixed(2));}
   // family-specific structure
   if(det.fam==="ite"){if(det.ite>=0)R(0,"r_sig_ok",hx(det.ite,4));else{const l=findIteSigLoose(v,4*KB);if(l>=0)R(2,"r_sig_bad",hx(l,4));else R(2,"r_sig_missing");}}
-  if(det.fam==="ite"||det.fam==="ene"||det.fam==="8051"){const tgt=(v[1]<<8)|v[2];
-    const ok=v[0]===0x02&&tgt<v.length&&!allSame(v,tgt,Math.min(v.length,tgt+16),0xFF)&&!allSame(v,tgt,Math.min(v.length,tgt+16),0x00);
-    if(ok)R(0,"r_reset_ok",hx(tgt,4));else R(2,"r_reset_bad",v[0]===0x02?hx(tgt,4):hx(v[0],2)+" "+hx(v[1],2)+" "+hx(v[2],2));}
+  if(det.fam==="ite"||det.fam==="ene"||det.fam==="8051"){const tgt=startJump(v);
+    const ok=tgt>2&&tgt<v.length&&!allSame(v,tgt,Math.min(v.length,tgt+16),0xFF)&&!allSame(v,tgt,Math.min(v.length,tgt+16),0x00);
+    if(ok)R(0,"r_reset_ok",hx(tgt,4));else R(2,"r_reset_bad",tgt>=0?hx(tgt,4):hx(v[0],2)+" "+hx(v[1],2)+" "+hx(v[2],2));}
   if(det.fam==="npce"&&det.npcx>=0)R(0,"r_npcx_ok",hx(det.npcx,4));
   if(det.fam==="mec"&&det.mec>=0)R(0,"r_mec_ok",hx(det.mec,4),det.mecTag);
   if(!det.fam)R(1,"r_chip_unknown");
@@ -1014,17 +1032,37 @@ function scanBios(d,base){const b={base,vendor:"unknown",detail:"",volumes:0,sto
       if(sum)b.warnings.push("FV at "+hx(base+off)+" header checksum mismatch");
       if(len>=0x1000&&len%0x1000===0){off+=len;continue;}}}off+=0x1000;}
   // VSS
-  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=i+8<=slice.length?u32(slice,i+4):0;if(size>=0x10&&size<=slice.length-i){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}else b.warnings.push(fmt+" store at "+hx(base+i)+" has invalid/truncated size");}}
+  // The signature alone also turns up in driver code and data: a store has a variable (StartId 0x55AA)
+  // right behind its 16-byte header, or erased bytes in an unused store. Some firmware (seen on HP/Insyde)
+  // never writes the store size (0xFFFFFFFF); that store runs to the end of its last variable.
+  for(const [sig,fmt] of [["$VSS","VSS"],["$VS2","VSS2"]]){for(const i of findAll(slice,strPat(sig))){const size=i+8<=slice.length?u32(slice,i+4):0;const body=i+0x10;
+    const hasVar=body+2<=slice.length&&u16(slice,body)===0x55AA,blank=body+2<=slice.length&&slice[body]===0xFF&&slice[body+1]===0xFF;
+    if(size===0xFFFFFFFF){if(hasVar){const end=parseVSS(slice,i,slice.length-i,fmt,base,b);b.stores.push([fmt,base+i,end-i]);}
+      else if(!blank&&body<slice.length)b.warnings.push(fmt+" store at "+hx(base+i)+" has no size and no variables");}
+    else if(size>=0x10&&size<=slice.length-i){b.stores.push([fmt,base+i,size]);parseVSS(slice,i,size,fmt,base,b);}
+    else if(hasVar)b.warnings.push(fmt+" store at "+hx(base+i)+" has invalid/truncated size "+hx(size));}}
   for(const i of findAll(slice,strPat("NVAR"))){const size=u32(slice,i+4)&0xFFFFFF;if(size>0&&size<0x10000){const nameOff=i+9;let nend=nameOff;while(nend<slice.length&&nend<nameOff+64&&slice[nend]!==0)nend++;b.variables.push({name:ascii(slice,nameOff,nend-nameOff),guid:"AMI-NVAR",offset:base+i,size,dataOff:0,dataLen:0});}if(!b.stores.find(s=>s[0]==="NVAR"))b.stores.push(["NVAR",base+i,size]);}
   for(const i of findAll(slice,strPat("EVSA")))b.stores.push(["EVSA",base+(i>=4?i-4:i),0]);
   for(const sig of ["$SVS","Fsys"]){for(const i of findAll(slice,strPat(sig)))b.stores.push(["Apple:"+sig,base+i,0]);}
   return b;}
+// VSS variable headers all start AA 55, State, Reserved, Attributes. Standard 0x20 bytes (NameSize +8,
+// DataSize +0xC, GUID +0x10); Apple 0x24 (Attributes bit 31, adds DataCrc32); authenticated 0x3C (NameSize
+// +0x24, DataSize +0x28, GUID +0x2C) when the auth/append attributes are set or the standard sizes read 0 or
+// were never written; Intel 0x1C (State 0xFC/0xF8 in VSS stores: TotalSize +8, GUID +0xC, NUL-ended name).
+// Variables follow each other directly (VSS2 may align to 4). Parsing stops at the first non-variable.
 function parseVSS(d,storeOff,size,fmt,base,b){let off=storeOff+0x10;const end=Math.min(storeOff+size,d.length);let g=0;
-  while(off+0x20<end&&g<20000){g++;if(d[off]!==0xAA){if(d[off]===0xFF)break;off++;continue;}if(u16(d,off)!==0x55AA){off++;continue;}
-    const state=d[off+2];const namelen=u32(d,off+8),datalen=u32(d,off+12);if(namelen>1024||namelen===0||datalen>size){off++;continue;}
-    if(namelen%2||off+0x20+namelen+datalen>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}const gd=guid(d,off+16);const nameOff=off+0x20;let name="";for(let k=0;k<namelen-2;k+=2){const c=d[nameOff+k];if(c===0)break;name+=String.fromCharCode(c);}
-    const dataOff=nameOff+namelen;b.variables.push({name,guid:gd,offset:base+off,size:0x20+namelen+datalen,dataOff:base+dataOff,dataLen:datalen,state});
-    off=(dataOff+datalen+3)&~3;}}
+  const varAt=o=>o+0x1C<=end&&u16(d,o)===0x55AA;
+  while(varAt(off)&&g<20000){g++;const state=d[off+2],attr=u32(d,off+4)>>>0;let hdr,namelen,datalen,gd;
+    if(fmt==="VSS"&&(state===0xFC||state===0xF8)){const total=u32(d,off+8);if(total<0x1C||off+total>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}
+      gd=guid(d,off+0x0C);hdr=0x1C;let ne=off+0x1C;while(ne+1<off+total&&u16(d,ne)!==0)ne+=2;namelen=Math.min(ne+2,off+total)-(off+0x1C);datalen=total-0x1C-namelen;}
+    else{namelen=u32(d,off+8);datalen=u32(d,off+12);const unw=namelen===0xFFFFFFFF&&datalen===0xFFFFFFFF;
+      if((attr&0x70)||namelen===0||datalen===0||unw){if(off+0x3C>end)break;hdr=0x3C;namelen=u32(d,off+0x24);datalen=u32(d,off+0x28);gd=guid(d,off+0x2C);}
+      else if(attr&0x80000000){hdr=0x24;gd=guid(d,off+0x10);}else{hdr=0x20;gd=guid(d,off+0x10);}
+      if(namelen%2||off+hdr+namelen+datalen>end){b.warnings.push(fmt+" variable at "+hx(base+off)+" exceeds its store");break;}}
+    const nameOff=off+hdr;let name="";for(let k=0;k+1<namelen;k+=2){const c=d[nameOff+k]|(d[nameOff+k+1]<<8);if(c===0)break;name+=String.fromCharCode(c);}
+    const dataOff=nameOff+namelen;b.variables.push({name,guid:gd,offset:base+off,size:hdr+namelen+datalen,dataOff:base+dataOff,dataLen:datalen,state});
+    let nxt=dataOff+datalen;if(!varAt(nxt)&&varAt((nxt+3)&~3))nxt=(nxt+3)&~3;off=nxt;}
+  return Math.min(off,end);}
 const AMITSE_GUID="C811FA38-42C8-4579-A9BB-60E94EDDFB34";
 const PW_HINTS=["password","pwd","svp","supervisor","adminpw","userpw","syspassword","systemlock"];
 function scanPasswords(d,bios){const F=[];
@@ -1033,7 +1071,9 @@ function scanPasswords(d,bios){const F=[];
     // $SVS (System Variable Store) exists on essentially every Mac and holds many settings — its mere
     // presence is NOT a firmware password. We don't flag a password unless a real entry is found.
     F.push({vendor:"Apple EFI",where:"$SVS store #"+(idx+1),kind:"apple-svs",offset:i,length:Math.max(e,s+0x10)-s,start:s,end:Math.max(e,s+0x10),detail:"Apple $SVS variable store — present on all Macs. A firmware password, if set, is stored as a hash here and can't be reliably read from the dump.",conf:"low"});});
-  if(bios){for(const v of bios.variables){const nm=(v.name||"").toLowerCase();
+  // A deleted or half-written copy of a variable is not live; the live copy is listed on its own.
+  const LIVE=[0x7F,0x3F,0xFC,0xF8];
+  if(bios){for(const v of bios.variables){if(v.state!=null&&!LIVE.includes(v.state))continue;const nm=(v.name||"").toLowerCase();
     // An NVRAM variable is a validated structure: the parser delimited its data (dataOff..dataOff+dataLen),
     // so a clear touches only that payload — never a blind fixed window.
     const vValid=v.dataOff!=null&&v.dataLen>0;
@@ -1139,7 +1179,7 @@ function runTests(A){const d=A.data;if(A.bios)for(const w of A.bios.warnings||[]
     // When the ME version can't be read, infer the expected ME from the CPU platform so the user knows which stock ME to flash.
     if(meUnreadable&&!appleImg){try{const xp=(window.BP&&BP.expectedME)?BP.expectedME(A):null;if(xp){const dl=(window.BP&&BP.meLinksHtml)?BP.meLinksHtml(xp.me):"";T(A,"Expected ME","INFO","Based on "+xp.source+" ("+xp.platform+"), this board uses <b>"+xp.me+"</b>. "+(dl?"Download the matching stock ME below, or use the ME Rebuild / Download tab.":"Flash a stock "+xp.me+" image on the ME Rebuild / Download tab.")+" Confirm the exact SKU with ME Analyzer."+dl);}else T(A,"Expected ME","INFO","Couldn't infer the platform automatically (no CPU microcode or known model). Type the laptop model or CPUID on the CPU microcode tab to find the right ME version.");}catch(e){}}
     if(!(appleImg&&meUnreadable)){
-      {const sk=meSkuGuess(A);if(sk&&sk.fw)T(A,"ME SKU","INFO","Read from the firmware: "+sk.label+". Use a stock ME of this same SKU"+(sk.plat?" and platform":"")+" that fits the ME region.");else if(sk)T(A,"ME SKU","INFO","Size hint: "+sk.label+" ("+sk.why+"). This is NOT a firmware recommendation — region size alone doesn't pin the SKU. Confirm with ME Analyzer, then pick the matching "+A.me.versionStr+" file.");}
+      {const sk=meSkuGuess(A);if(sk&&sk.fw)T(A,"ME SKU","INFO","Read from the firmware: "+sk.label+". Use a stock ME of this same SKU"+(sk.plat?" and platform":"")+" that fits the ME region.");else if(sk)T(A,"ME SKU","INFO","SKU "+sk.label+": "+sk.why+". No stock file is suggested until the SKU and platform are known; region size does not pin them.");}
       if(A.me.checksumOk===true)T(A,"ME $FPT checksum","PASS",A.me.checksumInfo);
       else if(A.me.ckAmbiguous)T(A,"ME $FPT checksum","WARN",A.me.checksumInfo);
       else if(A.me.checksumOk===false)T(A,"ME $FPT checksum","FAIL",A.me.checksumInfo+" — repairable");
@@ -1332,7 +1372,10 @@ function meArchiveKey(v){const[mj,mn]=v;if(mj<=8)return "ME "+mj;if(mj<=10)retur
 // Its attribute word holds the SKU type (bits 4-6: 0 Corporate, 1 Consumer, 2 Slim) and its capability word has one
 // bit for PCH-H (bit 8) and one for PCH-LP (bit 9). Checked against named library images (CSME 12-21) and the
 // corpus. Platform is only reported when exactly one of the two bits is set (older CSME sets both).
-function meFwSku(d){if(!d||d.length<0x100)return null;const lim=Math.min(d.length,0x1000000);
+// Firmware SKU from the CSE manifest extension 0x0C (FWSKUCaps / FWSKUAttrib), following the public format notes
+// used by ME Analyzer. CSME 11 records H/LP in FWSKUAttrib bits 10-11 (builds >= 11.0.0.1205); CSME 12+ in the
+// capability bits 8 (H) and 9 (LP). Anything not recorded stays null - never guessed from region size.
+function meFwSku(d,ver){if(!d||d.length<0x100)return null;const lim=Math.min(d.length,0x1000000);
   const pat=[0x24,0x4D,0x4E,0x32];let guard=0;
   for(let i=0x1C;i+4<=lim&&guard<64;i++){if(d[i]!==0x24||d[i+1]!==0x4D||d[i+2]!==0x4E||d[i+3]!==0x32)continue;guard++;
     const h=i-0x1C;const hlen=u32(d,h+4)*4,size=u32(d,h+0x18)*4;if(!(hlen>0&&hlen<0x2000&&size>hlen&&size<0x20000))continue;
@@ -1340,10 +1383,26 @@ function meFwSku(d){if(!d||d.length<0x100)return null;const lim=Math.min(d.lengt
     while(o+8<=end){const t=u32(d,o),l=u32(d,o+4);if(l<8||o+l>end+0x100)break;
       if(t===0x0C&&l>=0x30&&o+0x30<=d.length){const caps=u32(d,o+8),at=u32(d,o+0x28);const ty=(at>>4)&7;
         const type=ty===0?"COR":ty===1?"CON":ty===2?"SLM":null;if(!type)return null;
-        const hb=(caps>>>8)&1,lb=(caps>>>9)&1;const plat=hb&&!lb?"H":lb&&!hb?"LP":null;return{type,plat};}
+        const hb=(caps>>>8)&1,lb=(caps>>>9)&1;let plat=hb&&!lb?"H":lb&&!hb?"LP":null;
+        const mv=(ver&&ver.length===4)?ver:[u16(d,h+0x24),u16(d,h+0x26),u16(d,h+0x28),u16(d,h+0x2A)];
+        if(mv[0]===11){plat=vcmp(mv,[11,0,0,1205])>=0?({0:"H",1:"LP"})[(at>>>10)&3]||null:null;}
+        if(plat==="H"&&mv[0]===14&&mv[1]===5)plat="V";if(plat==="LP"&&mv[0]===13&&type==="SLM")plat="N";
+        return{type,plat,caps:caps>>>0,attrib:at>>>0};}
       o+=l;}}
   return null;}
-const SKU_NAME={COR:"Corporate (COR)",CON:"Consumer (CON)",SLM:"Slim (SLM)"};
+// Pre-CSE ME 6-10 "$SKU" attribute record (big-endian bit fields). Unknown encodings return token null.
+function mePreCseSku(d,mj){if(!d)return null;const lim=Math.min(d.length,0x1000000);
+  for(let i=0;i+16<=lim;i++){if(d[i]!==0x24||d[i+1]!==0x53||d[i+2]!==0x4B||d[i+3]!==0x55)continue;
+    if(!(d[i+4]===3||d[i+4]===4)||d[i+5]||d[i+6]||d[i+7])continue;
+    const b=k=>d[i+8+k];const hex=n=>Array.from(d.subarray(i+8,i+8+n)).map(x=>x.toString(16).padStart(2,"0")).join("").toUpperCase();
+    if(mj<=6){const raw=((b(0)<<24)|(b(1)<<16)|(b(2)<<8)|b(3))>>>0;const M={0x701C0000:"1.5MB",0x77DCEE00:"5MB_MB",0x77FCEE00:"5MB_MB",0xF7FEFE00:"5MB_MB",0x77DC6E00:"5MB_DT",0x77FC6E00:"5MB_DT",0xF7FE7E00:"5MB_DT"};
+      return{token:mj===6?(M[raw]||null):null,raw:"0x"+hex(4),offset:i};}
+    const slim=b(3)&0x80?1:0;const typ=(b(4)>>4)&7;const size=b(4)&0xF;let token=null;
+    if(mj===7&&slim)token="SLM";else if(mj===7||mj===8)token=size===3?"1.5MB":size===10?"5MB":null;
+    else if(mj===9||mj===10)token=({0:"5MB",1:"1.5MB",2:"SLM"})[typ]||null;
+    return{token,raw:"0x"+hex(8),offset:i};}
+  return null;}
+const SKU_NAME={COR:"Corporate (COR)",CON:"Consumer (CON)",SLM:"Slim (SLM)",SVR:"Server (SVR)","1.5MB":"1.5MB (Consumer)","5MB":"5MB (Corporate / AMT)","5MB_MB":"5MB Mobile (AMT)","5MB_DT":"5MB Desktop (AMT)",IGN:"Ignition"};
 function skuLabel(t,p){return (SKU_NAME[t]||t)+(p?", "+p+" platform":"");}
 // Step-by-step fix guide shown whenever an ME file doesn't match the board (wrong SKU/platform, too big, no
 // matching library file). Returns plain-text steps; callers number them in an alert or render them as a list.
@@ -1352,7 +1411,7 @@ function meFixSteps(A,o){o=o||{};const me=A&&A.me;if(!me||!me.version)return [];
   const line=String(me.family||"ME").replace(/\s*\d+$/,"")+" "+me.version[0]+"."+me.version[1]+".x";
   let L=null;try{L=o.latest||((window.BP&&BP.meAnalyzer)?(BP.meAnalyzer(A)||{}).latest:null);}catch(e){}
   const best=L&&!L.none?(L.best||(L.links&&L.links[0])):null;const steps=[];
-  steps.push("Your board needs: "+line+(sk?", "+sk.label+(sk.fw?"":" (size hint — confirm it)"):"")+(sz?", and a file whose data fits the "+human(sz)+" ME region":"")+". Consumer/Corporate and H/LP must match exactly.");
+  steps.push("Your board needs: "+line+(sk?", "+sk.label+(sk.fw?"":" (not read from the firmware — confirm with ME Analyzer)"):"")+(sz?", and a file whose data fits the "+human(sz)+" ME region":"")+". Consumer/Corporate and H/LP must match exactly.");
   if(best)steps.push("Download the right file: Regions & ME tab → ME Analyzer → \"Stock ME downloads that fit this board\" → the one marked ★ Best match ("+best.f+" "+best.s+" v"+best.v+"). Unzip it if needed so you have a .bin file.");
   else{steps.push("The library has no stock "+line+" image that fits this board, so don't use a bigger or different-SKU file.");
     steps.push("Use one of these instead: (a) keep this board's own ME and clean it — Repair / Unlock → Clean ME data; (b) take the ME region from a working dump of the SAME board model (Components & Edit → ME region → Download on the donor, then Replace here); (c) build a new region with Intel FIT set to "+(sz?human(sz):"this region size")+".");}
@@ -1366,20 +1425,22 @@ function meFixSteps(A,o){o=o||{};const me=A&&A.me;if(!me||!me.version)return [];
 function meFixText(A,o){const st=meFixSteps(A,o);return st.length?"\n\nHOW TO FIX IT — step by step:\n"+st.map((t,i)=>(i+1)+". "+t).join("\n"):"";}
 function meFixHtml(A,o){o=o||{};const st=meFixSteps(A,o);if(!st.length)return "";return "<div style='margin-top:8px'>"+(o&&o.noTitle?"":"<b>How to fix it — step by step</b>")+"<ol style='margin:6px 0 0 18px;padding:0'>"+st.map(t=>"<li style='margin:3px 0'>"+esc(t)+"</li>").join("")+"</ol></div>";}
 function meSkuGuess(A){const me=A.me;if(!me||!me.version)return null;const mj=me.version[0];
-  const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const sz=r?r.size:A.size;const used=Math.max(me.fwEnd||0,0);
-  if(mj>=11&&!/TXE/i.test(me.family||"")){if(A._fwSku===undefined){try{A._fwSku=meFwSku(A.data.subarray(A.meBase||0,(A.meBase||0)+sz));}catch(e){A._fwSku=null;}}
-    const f=A._fwSku;if(f)return{token:f.type,plat:f.plat,label:skuLabel(f.type,f.plat),why:"read from the firmware's own SKU record (FTPR manifest)",loose:false,fw:true};}
-  // Region/used size is a HINT only, never a recommendation: Intel SKUs don't map 1:1 to region size, so we
-  // mark these loose and tell the user to confirm with ME Analyzer (audit: don't recommend firmware by size alone).
-  if(mj>=6&&mj<=10){const big=used>0x280000||sz>0x300000;return{token:big?"5MB":"1.5MB",label:big?"5MB (Corporate / AMT)":"1.5MB (Consumer)",why:"ME region "+human(sz)+(used?", firmware ends at "+hx(used):"")+" — a size hint only, confirm the SKU with ME Analyzer",loose:true};}
-  if(mj>=11){const cor=sz>0x380000;return{token:cor?"COR":"CON",label:cor?"Corporate (COR)":"Consumer (CON)",why:"ME region "+human(sz)+" — a size hint only, confirm H/LP and COR/CON with ME Analyzer",loose:true};}
-  return null;}
+  const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const sz=r?r.size:A.size;const base=A.meBase||0;
+  if(/TXE/i.test(me.family||""))return{token:null,label:"unknown",why:"TXE SKU is not read by this tool - confirm with ME Analyzer",loose:true};
+  if(mj>=11){if(A._fwSku===undefined){try{A._fwSku=meFwSku(A.data.subarray(base,base+sz),me.version);}catch(e){A._fwSku=null;}}
+    const f=A._fwSku;if(f&&f.plat)return{token:f.type,plat:f.plat,label:skuLabel(f.type,f.plat),why:"read from the firmware's own SKU record (FTPR manifest extension 0x0C)",loose:false,fw:true};
+    if(f)return{token:null,type:f.type,label:skuLabel(f.type,null)+", platform not recorded",why:"the firmware names "+f.type+" but not H/LP - confirm the platform with ME Analyzer",loose:true};
+    return{token:null,label:"unknown",why:"the firmware's SKU record was not found - confirm CON/COR and H/LP with ME Analyzer",loose:true};}
+  // ME 6-10: read the "$SKU" record. Region size is NOT used: e.g. a 4 MB region can hold 1.5MB firmware.
+  if(A._preSku===undefined){try{A._preSku=mePreCseSku(A.data.subarray(base,base+sz),mj);}catch(e){A._preSku=null;}}
+  const p=A._preSku;if(p&&p.token)return{token:p.token,label:SKU_NAME[p.token]||p.token,why:"read from the firmware's $SKU record ("+p.raw+")",loose:false,fw:true};
+  return{token:null,label:"unknown",why:"no readable $SKU record - confirm the SKU with ME Analyzer",loose:true};}
 function vcmp(a,b){for(let i=0;i<4;i++)if(a[i]!==b[i])return a[i]-b[i];return 0;}
 function findFirmware(A){const me=A.me;if(!me||!me.version)return null;const v=me.version,mj=v[0];
   const fam=/TXE/.test(me.family)?(mj>=3?"CSTXE":"TXE"):(mj>=11?"CSME":"ME");
   const list=(ME_REPO_DB.fam[fam]||"").split("|").filter(Boolean).map(n=>{const p=n.split("_");return{name:n,ver:p[0].split(".").map(Number),sku:p.slice(1,-1).join("_"),type:p[p.length-1]};}).filter(f=>f.ver.length===4&&f.ver.every(n=>Number.isInteger(n)&&n>=0&&n<=65535)&&["RGN","EXTR","EXTR-Y","EXTR-N"].includes(f.type));
-  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||!sku.token)return false;const parts=f.sku.split("_");if(!parts.includes(sku.token))return false;
-    if(sku.plat&&(parts.includes("H")||parts.includes("LP"))&&!parts.includes(sku.plat))return false;return true;};
+  const sku=meSkuGuess(A);const skuOk=f=>{if(!sku||!sku.token)return false;const parts=f.sku.split("_");if(!sku.token.split("_").every(t=>parts.includes(t)))return false;
+    if(sku.plat&&!parts.includes(sku.plat))return false;return true;};
   const same=list.filter(f=>f.ver[0]===v[0]&&f.ver[1]===v[1]);
   const rank=f=>(f.type==="RGN"?0:1);
   let exact=same.filter(f=>vcmp(f.ver,v)===0).sort((a,b)=>(skuOk(b)-skuOk(a))||(rank(a)-rank(b)));
@@ -1489,7 +1550,7 @@ function buildJsonReport(A){
       errors:m.errors||[],warnings:m.warnings||[],
       partitions:(m.entries||[]).filter(e=>e.valid).map(e=>({name:e.name,kind:e.kind,offset:num(e.offset),length:num(e.length),desc:e.desc||""}))};
     try{const an=(window.BP&&BP.meAnalyzer)?BP.meAnalyzer(A):null;
-      if(an)R.me.analyzer={generation:an.gen,sku:an.sku?{token:an.sku.token,label:an.sku.label,platform:an.sku.plat||null,source:an.sku.fw?"firmware":"size hint"}:null,
+      if(an)R.me.analyzer={generation:an.gen,sku:an.sku?{token:an.sku.token,label:an.sku.label,platform:an.sku.plat||null,source:an.sku.fw?"firmware":"unknown"}:null,
         origin:an.origin?an.origin.type:null,mfsState:an.mfs||null,
         health:(an.health||[]).map(h=>({level:h.lvl,text:h.t})),
         latest:an.latest&&!an.latest.none?{newer:!!an.latest.newer,newest:an.latest.newestVer||null,best:an.latest.best?an.latest.best.n:null,compatible:an.latest.links.length,hidden:an.latest.wrong.length}:null};}catch(e){}
@@ -1499,7 +1560,8 @@ function buildJsonReport(A){
   try{if(window.BP&&BP.secureBootSummary){const sb=BP.secureBootSummary(A);if(sb&&sb.present)R.secureBoot={enrolled:sb.enrolled,mode:sb.mode,keys:sb.keys,certs:sb.certs,hashes:sb.hashes};}}catch(e){}
   try{if(window.BP&&BP.amdSummary){const ps=BP.amdSummary(A);if(ps)R.psp=ps;}}catch(e){}
   try{const fw=findFirmware(A);if(fw)R.firmware={family:fw.fam,sku:fw.sku?fw.sku.label:null,
-    exact:fw.exact.map(f=>f.name),nearest:fw.nearest.map(f=>f.name),archive:fw.archiveName||null};}catch(e){}
+    exact:fw.exact.map(f=>f.name),nearest:fw.nearest.map(f=>f.name),archive:fw.archiveName||null};
+    if(fw){const rp=rebuildPlan(A);R.firmware.fileName=rp.file_name||null;R.firmware.matchStatus=rp.match_status||null;R.firmware.compatibilityVerified=false;}}catch(e){}
   R.passwords=(A.passwords||[]).map(f=>({vendor:f.vendor,where:f.where,offset:num(f.offset),confidence:f.conf,validated:!!f.validated}));
   if(A.device)R.device={headline:A.device.headline,confidence:A.device.confidence,platform:A.device.platform||null,pcBios:!!A.device.pcBios,meFile:!!A.device.meFile};
   R.tests=(A.tests||[]).map(t=>({status:t.status,name:t.name,detail:t.detail}));
@@ -3077,15 +3139,50 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
   BP.splitChips = async function () { const A = CUR, L = chipLayout(A); const b = BP.base(A);
     const m1 = await BP.save(A.data.slice(0, L.s1), b + ".chip1_" + (L.s1 / 1048576) + "MB.bin"); const m2 = await BP.save(A.data.slice(L.s1), b + ".chip2_" + ((A.size - L.s1) / 1048576) + "MB.bin"); alert(m1 + "\n" + m2); };
   function hasIfd(d) { return d.length > 0x20 && (u32(d, 0x10) === 0x0FF0A55A || u32(d, 0) === 0x0FF0A55A); }
-  async function joinTwo(a, b) {
-    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
-    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
-    return { out, order: [first.name, second.name], ok: hasIfd(first.d) };
+  // Declared chip sizes from a descriptor chip (IFD v1: 3-bit densities, v2: 4-bit), same rules as chipLayout().
+  function declaredSizes(d) {
+    const s = u32(d, 0x10) === 0x0FF0A55A ? 0x10 : 0; const flmap0 = u32(d, s + 4);
+    const fcba = (flmap0 & 0xFF) << 4, nc = ((flmap0 >>> 8) & 3) + 1; if (!fcba || fcba + 4 > d.length) return null;
+    const flcomp = u32(d, fcba), v2 = ((flcomp >>> 17) & 7) !== 0;
+    const c = v2 ? [flcomp & 0xF, (flcomp >>> 4) & 0xF] : [flcomp & 7, (flcomp >>> 3) & 7];
+    return c.slice(0, nc).map((x) => DENS[x] || null);
   }
-  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }); await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
+  // Check two reads against the descriptor before joining: a chip with extra or missing bytes shifts every
+  // region after the joint. Only trailing bytes past the declared size that are all 0xFF may be removed, and
+  // only when the user agrees. Nothing is trimmed silently.
+  function joinCheck(first, second) {
+    const r = { ok: false, problems: [], pad: null };
+    if (!hasIfd(first.d)) { r.problems.push("Neither file starts with a flash descriptor, so sizes and order can't be checked."); return r; }
+    const dec = declaredSizes(first.d);
+    if (!dec || dec.length !== 2 || !dec[0] || !dec[1]) { r.problems.push("The descriptor does not declare two chips" + (dec ? " (it declares " + dec.length + ")" : "") + "."); return r; }
+    [first, second].forEach((c, i) => {
+      const want = dec[i];
+      if (c.d.length > want) {
+        let ff = true; for (let k = want; k < c.d.length; k++) if (c.d[k] !== 0xFF) { ff = false; break; }
+        r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, " + (c.d.length - want).toLocaleString() + " more than the " + human(want) + " the descriptor declares" + (ff ? " (the extra bytes are all 0xFF)" : "") + ".");
+        if (ff && !r.pad) r.pad = { chip: i, keep: want, extra: c.d.length - want }; else if (!ff) r.pad = false;
+      } else if (c.d.length < want) { r.problems.push("Chip " + (i + 1) + " (" + c.name + ") is " + c.d.length.toLocaleString() + " bytes, smaller than the " + human(want) + " declared — incomplete read."); r.pad = false; }
+    });
+    r.ok = !r.problems.length; return r;
+  }
+  async function joinTwo(a, b, allowStrip) {
+    let first = a, second = b; if (!hasIfd(a.d) && hasIfd(b.d)) { first = b; second = a; }
+    let chk = joinCheck(first, second), stripped = null;
+    if (!chk.ok && chk.pad && allowStrip && allowStrip(chk)) {
+      const c = [first, second][chk.pad.chip]; const cut = { name: c.name, d: c.d.subarray(0, chk.pad.keep) };
+      if (chk.pad.chip === 0) first = cut; else second = cut; stripped = chk.pad; chk = joinCheck(first, second);
+    }
+    const out = new Uint8Array(first.d.length + second.d.length); out.set(first.d, 0); out.set(second.d, first.d.length);
+    return { out, order: [first.name, second.name], ok: hasIfd(first.d), check: chk, stripped };
+  }
+  BP.joinCheck = joinCheck; BP.declaredSizes = declaredSizes;
+  function askStrip(chk) { return confirm(chk.problems.join("\n") + "\n\nRemove the " + chk.pad.extra + " trailing 0xFF byte(s) past the declared chip size and join? Your original files are not changed."); }
+  function refuseJoin(j) { alert("Not joined — the chips don't match the flash descriptor:\n\n" + j.check.problems.join("\n") + "\n\nChips joined with the wrong size or order shift every region after the joint."); }
+  BP.joinChips = async function () { const A = CUR; const f = await BP.pick(false); if (!f.length) return; const j = await joinTwo({ name: A.name, d: A.data }, { name: f[0].name, d: new Uint8Array(f[0].buf) }, askStrip); if (!j.check.ok) { refuseJoin(j); return; } await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   // One-click combine of the current chip with the file opened just before it (1.6.9 auto-combine offer on the Analyze tab).
   BP.combinePrev = async function () { const A = CUR, P = window.PREV_DUMP; if (!A || !P || !P.data) { alert("The previous file is no longer available — use the Two chips tab to pick it."); return; }
-    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data });
+    const j = await joinTwo({ name: A.name, d: A.data }, { name: P.name, d: P.data }, askStrip);
+    if (!j.check.ok) { refuseJoin(j); return; }
     await BP.loadBytes(j.out, BP.base(A) + ".joined.bin"); };
   BP._joinPending = null;
   BP.joinAnyGo = async function () { const j = BP._joinPending; if (!j) return; await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
@@ -3106,8 +3203,9 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
         return;
       }
     }
-    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 });
+    const j = await joinTwo({ name: f[0].name, d: d0 }, { name: f[1].name, d: d1 }, askStrip);
     if (!j.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox>Neither file starts with a flash descriptor, so the order can't be checked. Joined in the order picked.</div>"; }
+    else if (!j.check.ok) { document.getElementById("bp-joinout").innerHTML = "<div class=warnbox><b>Not joined.</b> " + j.check.problems.map(esc).join(" ") + " Chips joined with the wrong size shift every region after the joint.</div>"; return; }
     await BP.loadBytes(j.out, j.order[0].replace(/\.[^.]+$/, "") + ".joined.bin"); };
 
   // =====================================================================
@@ -3469,10 +3567,12 @@ window.ME_LINKS_META={"CSME11.0_CON_H_D_v11.0.26.3000_RGN.bin":{"b":2031616,"u":
   BP.meLinkCheck = function (e, ctx) {
     ctx = ctx || {}; const f = linkFacts(e); const sku = ctx.sku && !ctx.sku.loose ? ctx.sku : null; const why = [];
     let bad = false, unsure = false;
-    if (sku && f.k && f.k !== sku.token) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
+    const skuBase = sku && sku.token ? String(sku.token).split("_")[0] : null;
+    const platFam = x => x === "V" ? "H" : x === "N" ? "LP" : x;
+    if (sku && f.k && f.k !== sku.token && f.k !== skuBase) { bad = true; why.push((SKU_WORD[f.k] || f.k) + " SKU, board is " + (SKU_WORD[sku.token] || sku.token)); }
     else if (sku && !f.k) { unsure = true; why.push("SKU unknown"); }
     else if (!sku) unsure = true;
-    if (sku && sku.plat && f.p && f.p !== sku.plat) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
+    if (sku && sku.plat && f.p && platFam(f.p) !== platFam(sku.plat)) { bad = true; why.push("PCH-" + f.p + ", board is PCH-" + sku.plat); }
     else if (sku && sku.plat && !f.p) { unsure = true; why.push("H/LP unknown"); }
     else if (sku && !sku.plat && f.p) { unsure = true; why.push("PCH-" + f.p + " image — confirm your board is PCH-" + f.p); }
     if (ctx.region) {

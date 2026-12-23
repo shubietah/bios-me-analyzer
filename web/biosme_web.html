@@ -939,11 +939,23 @@ function parseME(d){
       else m.errors.push("$FPT partition table not found — the ME region may be corrupted, or this isn't a standard Intel ME region.");
       return m;}}
   m.layout="FPT"; parseFPT(d,m);
+  // CSME 12+ region with a CSE layout table: the $FPT sits in the Data partition and its entry offsets
+  // count from that partition (checked with UEFIExtract on a real CSME 12 dump), so store them relative
+  // to the ME region like every other offset here. rawOffset keeps the value from the table.
+  {const lt=cseLayoutTable(d);if(lt&&lt.data===m.fptOff){m.layoutTable=lt;for(const e of m.entries){e.rawOffset=e.offset;e.offset+=m.fptOff;}}}
   const ftpr=m.entries.find(e=>e.name==="FTPR"&&e.valid);
   if(ftpr&&ftpr.offset+ftpr.length<=d.length){findMN2(d,ftpr.offset,ftpr.offset+ftpr.length,m);}
   else findMN2(d,0,Math.min(d.length,0x200000),m);
   classify(m); sanity(d,m); return m;
 }
+// CSE layout table at the start of a CSME 12+ ME region (IFWI 1.6: pointers at 0x10, 1.7: at 0x18). It has no
+// signature, so it is accepted only when Boot Partition 1 starts with a BPDT and the rest of the first 4 KB is
+// 0xFF padding (same test as the desktop and ME Analyzer).
+function cseLayoutTable(d){if(d.length<0x1000)return null;
+  for(const[ver,ptr,hl] of [["1.6",0x10,0x48],["1.7",0x18,0x58]]){let pad=true;for(let i=hl;i<0x1000;i++)if(d[i]!==0xFF){pad=false;break;}if(!pad)continue;
+    const data=u32(d,ptr),bp1=u32(d,ptr+8);if(!bp1||bp1+4>d.length)continue;const sig=u32(d,bp1);if(sig!==0x000055AA&&sig!==0x00AA55AA)continue;
+    return{version:ver,data};}
+  return null;}
 function parseFPT(d,m){const o=m.fptOff;if(o+0x20>d.length){m.errors.push("Truncated FPT header");m.fptBroken=true;m.num=0;return;}m.num=u32(d,o+4);m.hver=u8(d,o+8);m.hlen=u8(d,o+10)||0x20;
   if(m.num>64||m.num===0){m.errors.push("FPT header is damaged (claims "+m.num+" partitions) — the ME partition table can't be read");m.fptBroken=true;m.num=0;return;}
   // The partition entries follow the 0x20-byte $FPT header. ME 2-11 images usually store HeaderLength=0x30
@@ -954,7 +966,9 @@ function parseFPT(d,m){const o=m.fptOff;if(o+0x20>d.length){m.errors.push("Trunc
   if(best<Math.ceil(m.num/2)){m.errors.push("FPT partition entries are unreadable (only "+Math.max(best,0)+" of "+m.num+" names look valid) — ME partition table damaged");m.fptBroken=true;}
   m.entryBase=base;
   for(let i=0;i<m.num;i++){const e=base+i*0x20;if(e+0x20>d.length){m.errors.push("FPT entries run past end of region");break;}
-    const name=ascii(d,e,4).replace(/\0+$/,"");const off=u32(d,e+8),ln=u32(d,e+12),flags=u32(d,e+0x1C);
+    // Some ME 8 tables hold an entry whose name is not text: show its bytes in hex, as UEFIExtract does.
+    const nb=[d[e],d[e+1],d[e+2],d[e+3]];let txt=true,z=false;for(const c of nb){if(c===0)z=true;else if(z||c<0x20||c>0x7E)txt=false;}
+    const name=txt?ascii(d,e,4).replace(/\0+$/,""):nb.map(x=>x.toString(16).padStart(2,"0").toUpperCase()).join("");const off=u32(d,e+8),ln=u32(d,e+12),flags=u32(d,e+0x1C);
     const valid=((flags>>>24)&0xFF)!==0xFF&&off!==0&&off!==0xFFFFFFFF&&ln!==0&&ln!==0xFFFFFFFF;
     const kind=CODE_PARTS.has(name)?"code":((flags&0x7F)===0?"code":"data");
     m.entries.push({name,off:e,offset:off,length:ln,flags,valid,kind,desc:PART_DESC[name]||""});}
@@ -1852,25 +1866,36 @@ window.rebuildImage=async function(){const d=WORK.data.slice();const A=CUR;const
 
 // ---------- "which of my firmware files is right?" ----------
 let CANDS=[];
-function fileSku(name,m){if(/_5MB_/i.test(name))return "5MB";if(/_1\.5MB_/i.test(name))return "1.5MB";const t=(name.match(/_(CON|COR|SLM)_/i)||[])[1];if(t)return t.toUpperCase();
-  if(m&&m.version&&m.version[0]>=6&&m.version[0]<=10)return (m.fwEnd||0)>0x280000?"5MB":"1.5MB";return null;}
+// SKU named in a downloaded file's name (ME Analyzer repository naming). Only used to point out a
+// file name that disagrees with the firmware inside it; the SKU itself is read from the bytes.
+function fileSku(name){if(/_5MB_MB_/i.test(name))return "5MB_MB";if(/_5MB_DT_/i.test(name))return "5MB_DT";if(/_5MB_/i.test(name))return "5MB";if(/_1\.5MB_/i.test(name))return "1.5MB";const t=(name.match(/_(CON|COR|SLM)_/i)||[])[1];return t?t.toUpperCase():null;}
+// SKU (and H/LP platform on CSME 11+) read from the candidate file's own firmware.
+function candidateSku(data,m){if(!m||!m.version||/TXE/i.test(m.family||""))return null;const mj=m.version[0];
+  if(mj>=11){const f=meFwSku(data,m.version);return f?{token:f.type,plat:f.plat,src:"FTPR manifest extension 0x0C"}:null;}
+  const p=mePreCseSku(data,mj);return p&&p.token?{token:p.token,plat:null,src:"$SKU record "+p.raw}:null;}
 function checkCandidate(A,name,nb){const r=A.ifd&&A.ifd.valid?ifdRegion(A.ifd,"ME"):null;const size=r?r.size:(A.me?A.size:0);
-  let m=parseME(nb);let data=nb;
-  if(!m.version&&nb.length>0x1000){const B={data:nb,ifd:parseIFD(nb)};const rr=B.ifd.valid?ifdRegion(B.ifd,"ME"):null;if(rr){data=nb.slice(rr.base,rr.end);m=parseME(data);}}
+  // A full SPI image: judge only its ME region.
+  let data=nb;if(nb.length>0x1000){const fi=parseIFD(nb);const rr=fi.valid?ifdRegion(fi,"ME"):null;if(rr&&rr.end<=nb.length)data=nb.slice(rr.base,rr.end);}
+  const m=parseME(data);
   let last=data.length;while(last>0&&data[last-1]===0xFF)last--;const need=Math.max(last,m.fwEnd||0);
-  const a=A.me,sa=meSkuGuess(A);let fs=fileSku(name,m),fp=null;const fwc=(m.version&&m.version[0]>=11)?meFwSku(data):null;if(fwc){fs=fwc.type;fp=fwc.plat;}const notes=[];let ok=true;
+  // The file is judged by the firmware inside it, never by its name or size.
+  const a=A.me,sa=meSkuGuess(A),fsk=candidateSku(data,m),named=fileSku(name);const notes=[];let ok=true;
   if(!m.version){ok=false;notes.push("No ME firmware found in this file.");}
   else if(a&&a.version&&m.version[0]!==a.version[0]){ok=false;notes.push("Wrong generation: the file is "+m.family+", the board runs "+a.family+".");}
   else if(a&&a.version&&(m.version[1]!==a.version[1]))notes.push("Different minor line ("+m.versionStr+" vs "+a.versionStr+"); usually wrong for this chipset.");
   else if(a&&a.versionStr===m.versionStr)notes.push("Same version as the board ("+m.versionStr+").");
   else if(m.version)notes.push("Same line, different build ("+m.versionStr+" vs the board's "+(a?a.versionStr:"?")+"). Flashing it updates the ME.");
-  if(sa&&fs&&sa.token!==fs){ok=false;notes.push("SKU mismatch: the file is "+(SKU_NAME[fs]||fs)+", this board's ME is "+sa.label+" ("+sa.why+").");}
-  else if(sa&&fp&&sa.plat&&sa.plat!==fp){ok=false;notes.push("Platform mismatch: the file is built for PCH-"+fp+", this board is PCH-"+sa.plat+".");}
-  else if(sa&&fs)notes.push("SKU matches ("+skuLabel(fs,fp)+").");
+  if(m.version){
+    if(fsk&&named&&named.split("_")[0]!==fsk.token.split("_")[0])notes.push("The file name says "+(SKU_NAME[named]||named)+", but the firmware inside is "+skuLabel(fsk.token,fsk.plat)+". Going by the firmware.");
+    if(!sa||!sa.token){ok=false;notes.push("This board's SKU could not be read from the dump ("+(sa?sa.why:"no ME")+"), so no file can be confirmed. Check it with ME Analyzer.");}
+    else if(!fsk){ok=false;notes.push("The SKU could not be read from this file's firmware, so it can't be confirmed for this board.");}
+    else if(sa.token!==fsk.token){ok=false;notes.push("SKU mismatch: the file is "+skuLabel(fsk.token,fsk.plat)+", this board's ME is "+sa.label+" ("+sa.why+").");}
+    else if(sa.plat&&fsk.plat!==sa.plat){ok=false;notes.push("Platform mismatch: the file is built for "+(fsk.plat?"PCH-"+fsk.plat:"an unrecorded platform")+", this board is PCH-"+sa.plat+".");}
+    else notes.push("SKU matches ("+skuLabel(fsk.token,fsk.plat)+", read from the file's "+fsk.src+").");}
   if(size){if(need>size){ok=false;notes.push("Too big: "+human(need)+" of data for a "+human(size)+" region.");}
     else if(data.length>size)notes.push("Fits after trimming "+human(data.length-size)+" of empty padding (done automatically).");
     else notes.push("Fits the "+human(size)+" region"+(data.length<size?" (the rest is padded with FF)":"")+".");}
-  return{name,ok,notes,m,data};}
+  return{name,ok,notes,m,data,sku:fsk};}
 window.pickCandidates=function(){const inp=document.createElement("input");inp.type="file";inp.multiple=true;
   inp.onchange=async e=>{CANDS=[];for(const f of e.target.files){CANDS.push(checkCandidate(CUR,f.name,new Uint8Array(await f.arrayBuffer())));}
     const best=CANDS.filter(c=>c.ok);let h="";

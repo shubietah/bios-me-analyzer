@@ -282,7 +282,10 @@ class MeRegion:
             if e + 0x20 > len(d):
                 self.errors.append("FPT entries run past end of region")
                 break
-            name = bytes(d[e:e + 4]).rstrip(b"\x00").decode("ascii", "replace")
+            raw_name = bytes(d[e:e + 4])
+            # Some ME 8 tables hold an entry whose name is not text; show its bytes in hex, as UEFIExtract does.
+            name = (raw_name.rstrip(b"\x00").decode("ascii") if re.fullmatch(rb"[\x20-\x7e]*\x00*", raw_name)
+                    else raw_name.hex().upper())
             owner = bytes(d[e + 4:e + 8]).rstrip(b"\x00\xff").decode("ascii", "replace")
             off = u32(d, e + 8)
             ln = u32(d, e + 12)
@@ -318,6 +321,16 @@ class MeRegion:
         self.ck_range = ranges[0]
         a, b = ranges[0]
         return False, "FPT 8-bit sum stored=0x%02X calc=0x%02X" % (stored, (stored - sum(d[a:b])) & 0xFF)
+
+    def entry_start(self, e):
+        """Offset of a $FPT partition inside the ME region.
+
+        Classic $FPT layouts (ME 2-11) count entry offsets from the start of the ME region.
+        In a CSME 12+ region with a CSE layout table the $FPT sits in the Data partition and
+        its entry offsets count from that partition (checked with UEFIExtract on a CSME 12
+        dump: MFS at region + 0x1000 + 0x5000).
+        """
+        return (self.fpt_off if self.layout_table else 0) + e.offset
 
     def fix_fpt_checksum(self, buf, region_base):
         """Recompute checksum in buf (full image bytearray). Returns description."""

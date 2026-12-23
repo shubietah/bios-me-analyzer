@@ -7,6 +7,7 @@ from . import unlock as unlockmod
 from .identification import identify_container
 from .amd import inspect_amd
 from . import ec as ecmod
+from . import identity as identmod
 from .util import sha256, md5, entropy, fill_ratio, human, is_blank
 
 COMMON_SIZES = {2 << 20, 4 << 20, 6 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 64 << 20}
@@ -37,6 +38,8 @@ class Analysis:
         self.container = identify_container(self.data)
         self.amd = None
         self.ec = None
+        self.identity = []
+        self.identity_brands = []
         self._run()
 
     # ------------------------------------------------------------------
@@ -80,6 +83,8 @@ class Analysis:
                 self.image_kind = "Unknown / raw binary"
             if any(entry["checksum_ok"] for entry in self.amd["directories"]):
                 self.image_kind = "AMD firmware candidate (validated directory checksum)"
+        if not self.ec:
+            self.identity, self.identity_brands = identmod.identity_fields(d, self.ifd)
         vendor = self.bios.vendor if self.bios else "unknown"
         self.passwords = unlockmod.scan_passwords(
             d, bios_region=self.bios, me_region=self.me, vendor=vendor)
@@ -138,6 +143,17 @@ class Analysis:
         else:
             for e in self.ifd.errors:
                 self._add("Flash descriptor", "INFO", e)
+
+        # board identity (read-only; the values are the owner's device data)
+        if self.identity:
+            shown = ["%s %s = %s" % (f["group"], f["name"], f["text"]) + (" (placeholder)" if f.get("ph") else "")
+                     for f in self.identity[:8]]
+            more = len(self.identity) - len(shown)
+            self._add("Board identity", "INFO", "%d field(s): %s%s" % (
+                len(self.identity), "; ".join(shown), " and %d more" % more if more > 0 else ""))
+        elif self.ifd.valid or self.bios:
+            self._add("Board identity", "INFO", "No serial, UUID or MAC found in a readable table. "
+                      + identmod.brand_note(self.identity_brands))
 
         # ME
         if self.me:

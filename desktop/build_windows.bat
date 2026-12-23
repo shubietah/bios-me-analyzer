@@ -24,13 +24,13 @@ python -m pip install pyinstaller || goto :err
 echo [*] Building GUI (windowed, no console)...
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name BIOS-ME-Toolkit ^
-  --collect-submodules biostool --add-data "biostool/biosme_web.html;biostool" --add-data "biostool/me_repo_index.json;biostool" ^
+  --collect-submodules biostool --add-data "biostool/biosme_web.html;biostool" --add-data "biostool/me_repo_index.json;biostool" --add-data "biostool/chips_db.json;biostool" ^
   biostool_gui.py || goto :err
 
 echo [*] Building CLI (console)...
 python -m PyInstaller --noconfirm --clean --onefile ^
   --name biostool ^
-  --collect-submodules biostool --add-data "biostool/biosme_web.html;biostool" --add-data "biostool/me_repo_index.json;biostool" ^
+  --collect-submodules biostool --add-data "biostool/biosme_web.html;biostool" --add-data "biostool/me_repo_index.json;biostool" --add-data "biostool/chips_db.json;biostool" ^
   biostool.py || goto :err
 
 echo.

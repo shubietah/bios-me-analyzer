@@ -230,10 +230,9 @@ def text(res_or_plan):
                                    "verify-write. Keep the original dump." if r["ok"] else
                                    "verification FAILED; nothing was written."))
     else:
-        fx = P["proposed"] + [f for f in P["available"] if f not in P["proposed"]]
-        if fx and not P["stop"]:
-            L.append("To apply: smart-repair <dump> --fix " + ",".join(P["proposed"] or fx[:1]) +
-                     (" --me-file <file>" if "stock-me" in fx else "") + " --out <new file>")
+        if P["proposed"] and not P["stop"]:
+            L.append("To apply: smart-repair <dump> --fix " + ",".join(P["proposed"]) +
+                     (" --me-file <file>" if "stock-me" in P["proposed"] else "") + " --out <new file>")
     return "\n".join(L)
 
 

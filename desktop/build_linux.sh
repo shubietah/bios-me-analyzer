@@ -31,11 +31,11 @@ PYI="python3 -m PyInstaller"
 
 echo "[*] Building CLI (biostool)..."
 $PYI --noconfirm --clean --onefile --name biostool \
-  --collect-submodules biostool --add-data "biostool/biosme_web.html:biostool" --add-data "biostool/me_repo_index.json:biostool" biostool.py
+  --collect-submodules biostool --add-data "biostool/biosme_web.html:biostool" --add-data "biostool/me_repo_index.json:biostool" --add-data "biostool/chips_db.json:biostool" biostool.py
 
 echo "[*] Building GUI (biosme-toolkit)..."
 $PYI --noconfirm --clean --onefile --name biosme-toolkit \
-  --collect-submodules biostool --add-data "biostool/biosme_web.html:biostool" --add-data "biostool/me_repo_index.json:biostool" biostool_gui.py
+  --collect-submodules biostool --add-data "biostool/biosme_web.html:biostool" --add-data "biostool/me_repo_index.json:biostool" --add-data "biostool/chips_db.json:biostool" biostool_gui.py
 
 echo
 echo "[OK] Done. Binaries in ./dist/ :"

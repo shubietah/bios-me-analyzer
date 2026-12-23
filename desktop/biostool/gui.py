@@ -105,6 +105,13 @@ class App:
         for i, (label, op) in enumerate(ops):
             ttk.Button(rf, text=label, width=34,
                        command=lambda o=op: self.do_repair(o)).grid(row=i // 2, column=i % 2, padx=4, pady=3, sticky="w")
+        gf = ttk.LabelFrame(self.tab_rep, text="Guided repair: read check, diagnose, check the stock ME, preview, write a new file, verify",
+                            padding=8)
+        gf.pack(fill="x", padx=4, pady=4)
+        ttk.Button(gf, text="1. Check what needs fixing", command=self.smart_plan).pack(side="left")
+        ttk.Button(gf, text="2. Add stock ME file(s)…", command=self.smart_add_me).pack(side="left", padx=6)
+        ttk.Button(gf, text="3. Apply the proposed fixes…", command=self.smart_apply).pack(side="left")
+        self.smart_me_files = []
         tf = ttk.LabelFrame(self.tab_rep, text="Transplant region from a known-good donor", padding=8)
         tf.pack(fill="x", padx=4, pady=4)
         self.region_var = tk.StringVar(value="ME")
@@ -273,6 +280,55 @@ class App:
                 return
         r = fn(self.analysis)
         self._emit_repair(r, op)
+
+    def smart_plan(self):
+        if not self._need():
+            return
+        from . import smart_repair as sr
+        P = sr.plan(self.analysis, self.smart_me_files)
+        self.rep_txt.insert("end", "\n" + sr.text(P) + "\n")
+        self.nb.select(self.tab_rep)
+        self.rep_txt.see("end")
+        return P
+
+    def smart_add_me(self):
+        if not self._need():
+            return
+        ps = filedialog.askopenfilenames(title="Pick stock ME region file(s)",
+                                         filetypes=[("Firmware", "*.bin *.rom"), ("All", "*.*")])
+        self.smart_me_files = [(p, _read(p)) for p in ps]
+        self.smart_plan()
+
+    def smart_apply(self):
+        P = self.smart_plan()
+        if not P:
+            return
+        from . import smart_repair as sr
+        if P["stop"] or not P["proposed"]:
+            messagebox.showinfo("Guided repair", P["stop"] or "The checks found nothing that needs fixing. "
+                                "Optional fixes stay on the buttons above.")
+            return
+        names = "\n".join("- " + sr.FIXES[f] for f in P["proposed"])
+        if not messagebox.askyesno("Confirm", "Apply these fixes to a NEW file?\n\n%s\n\nThe original stays intact." % names):
+            return
+        res, data = sr.apply(self.analysis, P["proposed"], self.smart_me_files)
+        self.rep_txt.insert("end", "\n" + sr.text(res) + "\n")
+        self.rep_txt.see("end")
+        if data is None:
+            return
+        out = filedialog.asksaveasfilename(
+            title="Save repaired image", defaultextension=".bin",
+            initialfile=os.path.splitext(os.path.basename(self.image_path))[0] + ".repaired.bin",
+            filetypes=[("Firmware", "*.bin")])
+        if out:
+            try:
+                write_new(out, data, inputs=(self.image_path,) + tuple(p for p, _ in self.smart_me_files))
+            except (OSError, ValueError) as error:
+                messagebox.showerror("Output not saved", str(error))
+                return
+            self.rep_txt.insert("end", "    -> written to %s\n    Flash it, then read the chip back and compare "
+                                       "(verify-write).\n" % out)
+            self.rep_txt.see("end")
 
     def do_transplant(self):
         if not self._need():

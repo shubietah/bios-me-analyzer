@@ -10,6 +10,7 @@ from . import compare as comparemod
 from . import repair as repairmod
 from . import external as externalmod
 from . import me_rebuild as rebuildmod
+from . import library as librarymod
 from . import unlock as unlockmod
 from .output import write_new
 from . import readcheck as readcheckmod
@@ -124,6 +125,34 @@ def cmd_smart_repair(a):
 def cmd_rebuild(a):
     an = Analysis(a.image, _read(a.image))
     print(rebuildmod.text_plan(an))
+    return 0
+
+
+def cmd_library(a):
+    doc = librarymod.load(a.index)
+    if not doc["links"]:
+        print("No firmware index found. Put %s next to the program or in ~/.biosme/." % librarymod.INDEX_NAME)
+        return 1
+    print("Index: %s (%d records, updated %s)" % (doc["path"], len(doc["links"]), doc.get("updated", "?")))
+
+    def show(title, rows):
+        print("\n%s (%d)" % (title, len(rows)))
+        for r in rows[:40]:
+            print("  %s\n      %s" % (librarymod.describe(r), r["entry"]["l"]))
+
+    if a.dump:
+        q = librarymod.detect(Analysis(a.dump, _read(a.dump)), doc)
+        if not q:
+            print("No Intel ME version could be read from this file.")
+            return 1
+        shown = {k: (v or "unknown") for k, v in q.items()}
+        print("Detected: %(family)s %(version)s  SKU %(cls)s  platform %(plat)s  stepping %(step)s  release %(release)s  type %(type)s"
+              % shown)
+        exact, other = librarymod.match(doc, q)
+        show("Exact matches", exact)
+        show("Alternatives - check SKU and version before using", other)
+    else:
+        show("Search results", librarymod.search(doc, " ".join(a.search)))
     return 0
 
 
@@ -369,6 +398,12 @@ def build_parser():
     s = sub.add_parser("rebuild", help="show where to download the matching ME file + rebuild steps")
     s.add_argument("image")
     s.set_defaults(func=cmd_rebuild)
+
+    s = sub.add_parser("library", help="search the firmware library index; give a dump for exact matches and alternatives")
+    s.add_argument("dump", nargs="?")
+    s.add_argument("--search", nargs="+", default=[], help="words, e.g. csme 12.0 con lp")
+    s.add_argument("--index", help="path to me_library_index.json")
+    s.set_defaults(func=cmd_library)
 
     s = sub.add_parser("check-me-file", help="check downloaded ME files for a dump by the firmware inside them")
     s.add_argument("dump")

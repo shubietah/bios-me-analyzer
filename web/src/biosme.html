@@ -1551,7 +1551,7 @@ function render(){if(!CUR)return;const A=CUR;const ov=overall(A);const dg=diagno
     r+="<div class='card' style='border-inline-start:5px solid var(--warn,#f59e0b);background:rgba(245,158,11,.12)'><div style='font-size:15px;font-weight:700'>No Intel ME region</div><div class=sub style='margin-top:3px'>"+esc(why)+"</div></div>";
   }
   // ME Analyzer card — version/SKU/origin/health + latest-version check; Insert button when this is a standalone ME file.
-  if(A.me&&A.me.version&&window.BP&&BP.meAnalyzerHtml){try{r+=BP.meAnalyzerHtml(A,{insert:!!A.meFile});}catch(e){}}
+  if(A.me&&A.me.version&&window.BP&&BP.meAnalyzerHtml){try{r+=BP.meAnalyzerHtml(A,{insert:!!A.meFile});if(BP.libraryCard)r+=BP.libraryCard(A);}catch(e){}}
   // Dedicated ME-file drop area: analyse any ME region file on its own, or load it to insert into a BIOS.
   r+="<div class='card' style='border:2px dashed var(--border,#64748b);background:rgba(100,116,139,.06)'><b>Drop an ME region file</b> <span class=sub>— analyse a stock/extracted ME on its own (version, SKU, latest check), or load it to insert into a full dump.</span><div style='margin-top:6px'><button onclick='BP.pickMeFile()'>Choose an ME region file…</button></div></div>";
   if(isAmdDump(A))r+=amdNote();
@@ -2038,6 +2038,7 @@ function helpTab(){return "<div class='help-guide'>"+helpEN()+helpAR()+"<p class
 <script src="biosme-plus/bp-more.js?v=2.0.2"></script>
 <script src="biosme-plus/bp-extract.js?v=2.0.2"></script>
 <script src="biosme-plus/bp-hex.js?v=2.0.2"></script>
+<script src="biosme-plus/bp-library.js?v=1"></script>
 <script>/* Drive the header version badge from the shared single source (tool_versions.js),
    falling back to the literal in the badge if that file did not load. */
 try { if (window.TOOL_VERSIONS && TOOL_VERSIONS.biosme) { var _av = document.getElementById("appver"); if (_av) _av.textContent = "v" + TOOL_VERSIONS.biosme; } } catch (e) {}</script>

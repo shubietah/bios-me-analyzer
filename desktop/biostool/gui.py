@@ -17,6 +17,7 @@ from . import compare as comparemod
 from . import repair as repairmod
 from . import external as externalmod
 from . import me_rebuild as rebuildmod
+from . import library as librarymod
 from . import unlock as unlockmod
 from .output import write_new
 
@@ -199,6 +200,32 @@ class App:
             ttk.Label(row, text="  " + url, foreground="#777").pack(side="left")
         self.dl_txt.delete("1.0", "end")
         self.dl_txt.insert("end", rebuildmod.text_plan(an))
+        self._fill_library(an)
+
+    def _fill_library(self, an):
+        try:
+            doc = librarymod.load()
+            q = librarymod.detect(an, doc) if doc["links"] else None
+        except (OSError, ValueError) as e:
+            self.dl_txt.insert("end", "\n\nFirmware library: %s\n" % e)
+            return
+        if not doc["links"]:
+            self.dl_txt.insert("end", "\n\nFirmware library: put %s next to the program to see library matches.\n"
+                               % librarymod.INDEX_NAME)
+            return
+        if not q:
+            return
+        exact, other = librarymod.match(doc, q)
+        for title, rows in (("Exact matches", exact), ("Alternatives (check before using)", other[:15])):
+            self.dl_txt.insert("end", "\n\nFIRMWARE LIBRARY - %s\n" % title.upper())
+            if not rows:
+                self.dl_txt.insert("end", "  none\n")
+            for r in rows:
+                url = r["entry"]["l"]
+                self.dl_txt.insert("end", "  " + librarymod.describe(r) + "  ")
+                self.dl_txt.window_create("end", window=ttk.Button(
+                    self.dl_txt, text="Download", command=lambda u=url: webbrowser.open(u)))
+                self.dl_txt.insert("end", "\n")
 
     def open_web(self):
         """Open the bundled offline web version (same features as www.shubietah.com/biosme.html)."""

@@ -120,7 +120,7 @@
   // EC firmware too, the Hex editor is its own group, and CPU microcode joined Help.
   BP.GROUPS = [
     { key: "analyze", label: "Analyze", names: ["Analyze & Test", "Regions & ME", "Regions & PSP", "Identity", "Mac Fsys", "AMD PSP", "EC firmware", "برنامج EC", "Compare", "Donor check"] },
-    { key: "repair", label: "Repair", names: ["Repair / Unlock", "ME Rebuild / Download", "Components & Edit", "NVRAM", "Secure Boot"] },
+    { key: "repair", label: "Repair", names: ["Repair / Unlock", "ME Rebuild / Download", "Firmware library", "Components & Edit", "NVRAM", "Secure Boot"] },
     { key: "build", label: "Build", names: ["Build BIOS bin from BIOS update", "Rebuild BIOS for a dead board (no dump)", "Two chips", "ME update path"] },
     { key: "hex", label: "Hex editor", names: ["Hex editor"] },
     { key: "help", label: "Help", names: ["Help", "Guided repair", "CPU microcode", "Chip & Programmer", "BIOS chip list", "Job report"] },

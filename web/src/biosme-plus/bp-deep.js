@@ -145,7 +145,7 @@
     const L = (typeof window !== "undefined" && window.ME_LINKS) || []; if (!L.length) return [];
     const keys = meLinkKeys(meStr); if (!keys.length) return [];
     const norm = (f) => (f || "").replace(/\./g, "").toUpperCase();
-    let hits = L.filter((e) => keys.some((k) => norm(e.f).indexOf(k) === 0));
+    let hits = L.filter((e) => !e.nv && keys.some((k) => norm(e.f).indexOf(k) === 0));
     const rank = (t) => /^RGN/i.test(t) ? 0 : 1; const vkey = (v) => (v || "").split(".").map((n) => (+n || 0).toString().padStart(5, "0")).join(".");
     hits.sort((a, b) => rank(a.t) - rank(b.t) || (a.s || "").localeCompare(b.s || "") || vkey(b.v).localeCompare(vkey(a.v)));
     const seen = new Set(), out = [];
@@ -204,8 +204,8 @@
     const norm = (f) => (f || "").replace(/\./g, "").toUpperCase();
     const majorOnly = (gen === "TXE" || gen === "SPS");
     const nk = norm(gen + mj + (majorOnly ? "" : "." + mn));
-    let line = L.filter((e) => norm(e.f) === nk || (majorOnly && norm(e.f).indexOf(nk) === 0));
-    if (!line.length) line = L.filter((e) => norm(e.f).indexOf(norm(gen + mj)) === 0); // fall back to the whole major
+    let line = L.filter((e) => !e.nv).filter((e) => norm(e.f) === nk || (majorOnly && norm(e.f).indexOf(nk) === 0));
+    if (!line.length) line = L.filter((e) => !e.nv && norm(e.f).indexOf(norm(gen + mj)) === 0); // fall back to the whole major
     if (!line.length) return { none: true };
     const rank = (t) => /^RGN/i.test(t) ? 0 : 1;
     const seen = new Set(), all = [];

@@ -5,7 +5,7 @@ It checks SPI flash dumps, reads ME versions and SKU, and flags blank or
 damaged regions. It also runs in the browser at
 [www.shubietah.com/biosme](https://www.shubietah.com/biosme).
 
-Version **2.1.0** · MIT license · no account, no upload, no internet needed to analyze.
+Version **2.2.0** · MIT license · no account, no upload, no internet needed to analyze.
 
 > **Use it only on firmware and machines you own or are authorised to service.**
 > Every repair writes a **new** file; your original dump is never changed.
@@ -35,12 +35,12 @@ Version **2.1.0** · MIT license · no account, no upload, no internet needed to
 
 ## Downloads
 
-Ready-made packages are in [`dist/`](dist/) and on the [Releases](https://github.com/shubietah/bios-me-analyzer/releases) page. What changed in 2.1.0 is in [`desktop/README.md`](desktop/README.md).
+Ready-made packages are in [`dist/`](dist/) and on the [Releases](https://github.com/shubietah/bios-me-analyzer/releases) page. What changed in 2.2.0 is in [`desktop/README.md`](desktop/README.md).
 
 | Package | What is inside |
 |---|---|
-| `BIOS-ME-Analyzer-2.1.0-Windows.zip` | Python toolkit + GUI, `run_gui.bat`, `build_windows.bat` (makes `BIOS-ME-Toolkit.exe` and `biostool.exe`), offline web page |
-| `BIOS-ME-Analyzer-2.1.0-Linux-x86_64.zip` | Same toolkit + a ready-built CLI binary `dist/biostool` (x86_64), `run_gui.sh`, `build_linux.sh` |
+| `BIOS-ME-Analyzer-2.2.0-Windows.zip` | Python toolkit + GUI, `run_gui.bat`, `build_windows.bat` (makes `BIOS-ME-Toolkit.exe` and `biostool.exe`), offline web page |
+| `BIOS-ME-Analyzer-2.2.0-Linux-x86_64.zip` | Same toolkit + ready-built binaries `dist/biostool` (CLI) and `dist/biosme-toolkit` (GUI), x86_64, `run_gui.sh`, `build_linux.sh` |
 | `web/biosme_web.html` | The full analyzer as one offline HTML file. Double-click to open it in any browser. |
 
 Checksums are in `dist/SHA256SUMS.txt`.
@@ -56,7 +56,7 @@ Checksums are in `dist/SHA256SUMS.txt`.
 
 ```
 sudo apt install python3 python3-tk     # python3-tk only for the GUI
-unzip BIOS-ME-Analyzer-2.1.0-Linux-x86_64.zip && cd BiosMeToolkit
+unzip BIOS-ME-Analyzer-2.2.0-Linux-x86_64.zip && cd BiosMeToolkit
 ./dist/biostool analyze dump.bin        # ready-built CLI
 ./run_gui.sh                            # GUI (needs python3-tk)
 ```
@@ -75,6 +75,8 @@ biostool check-read dump.bin            # is this a good programmer read?
 biostool compare-reads r1.bin r2.bin r3.bin --majority best.bin
 biostool verify-write written.bin readback.bin
 biostool chip W25Q128JV                 # chip voltage, size, programmer settings
+biostool library dump.bin               # firmware library: exact matches and alternatives
+biostool library --search csme 12.0 lp  # search the firmware library
 biostool batch folder/
 ```
 

@@ -8,7 +8,7 @@
  */
 (function () {
   var V = {
-    biosme: "2.1.0",
+    biosme: "2.2.0",
     ecu: "1.2.0",
     boardview: "0.6.0"
   };

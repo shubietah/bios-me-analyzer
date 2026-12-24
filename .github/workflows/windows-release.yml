@@ -1,8 +1,12 @@
 name: Windows release executables
+# Manual only: releases are built and tested locally and the packages are attached by hand.
+# Run it from the Actions tab only if you want GitHub to build the Windows executables.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the executables to, e.g. v2.2.0
+        required: true
 permissions:
   contents: write
 jobs:
@@ -28,8 +32,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package executables
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          $version = if ("${{ github.event.release.tag_name }}") { "${{ github.event.release.tag_name }}".TrimStart('v') } else { "2.1.0" }
+          $version = $env:TAG.TrimStart('v')
           Compress-Archive -Path desktop/dist/BIOS-ME-Toolkit.exe,desktop/dist/biostool.exe -DestinationPath "BIOS-ME-Analyzer-$version-Windows-x64-EXE.zip"
           Get-FileHash "BIOS-ME-Analyzer-$version-Windows-x64-EXE.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content WINDOWS-EXE-SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -38,9 +44,9 @@ jobs:
           path: |
             BIOS-ME-Analyzer-*-Windows-x64-EXE.zip
             WINDOWS-EXE-SHA256SUMS.txt
-      - name: Attach packages to release
-        if: github.event_name == 'release'
+      - name: Attach executables to release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         shell: pwsh
-        run: gh release upload "${{ github.event.release.tag_name }}" BIOS-ME-Analyzer-*-Windows-x64-EXE.zip WINDOWS-EXE-SHA256SUMS.txt dist/BIOS-ME-Analyzer-2.1.0-Windows.zip dist/BIOS-ME-Analyzer-2.1.0-Linux-x86_64.zip dist/SHA256SUMS.txt
+        run: gh release upload "$env:TAG" BIOS-ME-Analyzer-*-Windows-x64-EXE.zip WINDOWS-EXE-SHA256SUMS.txt --clobber

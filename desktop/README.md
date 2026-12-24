@@ -16,6 +16,12 @@ it works stand-alone.
 
 ---
 
+## What's new in 2.2.0 (24 Dec 2026)
+
+- **Firmware library.** `biostool library dump.bin` reads the ME version, SKU and platform from a dump and lists exact matches and alternatives from the Shubietah firmware library, each with its download link. `biostool library --search csme 12.0 lp` searches it. The desktop app shows the same matches, with Download buttons, under the stock ME plan, and the offline web page has a new Firmware library tab.
+- **The library index is a separate file.** Download `me_library_index.json` from the Firmware library tab on www.shubietah.com/biosme (members) and put it next to the program (or in `~/.biosme/`, or point `BIOSME_LIBRARY` or `--index` at it). It can be replaced at any time without a new program version. Without it, everything else works as before.
+- Every library result says what kind of file it is (stock region, extracted, update image) and is marked as not independently verified, so check the SKU and version before you flash it.
+
 ## What's new in 2.1.0 (23 Dec 2026)
 
 - **Guided repair.** `biostool smart-repair` and the Guided repair box on the Repair tab: read check, diagnosis, stock ME check, preview, a new file only after it verifies, and a report. It only offers fixes the checks call for.
